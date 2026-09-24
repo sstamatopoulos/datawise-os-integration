@@ -15,6 +15,7 @@ the user says otherwise, and tick it when it is done end to end.
 - `scripts/` — `gen-secrets.sh`, `verify_platform.py` (checks a live deployment), `mqtt_spool.py`.
 - `docs/` — data model, gate reference, legacy-system playbook, how to add a gate, publishing checklist.
 - `tests/` — unit tests, no network. `PYTHONPATH` and the `doc_of` fixture come from `tests/conftest.py`.
+- `verify/` — every gate against real upstream software in containers, values checked one by one; see `verify/README.md`.
 
 ## Commands
 
@@ -25,6 +26,7 @@ ruff check .            # lint, must be clean
 pytest                  # must be green
 docker compose up -d --build     # the stack; Airflow at :8080, Orion-LD at :1026, InfluxDB at :8086
 python scripts/verify_platform.py       # against a running stack
+docker compose -f verify/compose.yml up -d --build --wait && docker compose -f verify/compose.yml run --rm runner
 ```
 
 The DAG factory needs Airflow to import; locally that means the compose
@@ -37,7 +39,7 @@ is written down; see the `dags-load` job in `.github/workflows/ci.yml`).
 - No secrets in the tree: `.env` is gitignored; gates read `${VAR}` from the environment.
 - No pilot-specific names, ids or credentials from the private DATAWiSE repository. Example addresses are RFC 1918, example hosts end in `.example`.
 - Every gate change comes with a test on a recorded payload and a docs update.
-- A new gate type ships with all of: class + docstring, `BUILTIN_TYPES` entry, a working disabled example in `config/gates.yaml`, a driver line in `requirements-gates.txt` and an extra in `pyproject.toml` if it needs one, new `${VAR}`s in `.env.example` **and** `docker-compose.yml`, a section in `docs/gates.md`, a row in `docs/legacy-systems.md`, tests. `CONTRIBUTING.md` is the checklist.
+- A new gate type ships with all of: class + docstring, `BUILTIN_TYPES` entry, a working disabled example in `config/gates.yaml`, a driver line in `requirements-gates.txt` and an extra in `pyproject.toml` if it needs one, new `${VAR}`s in `.env.example` **and** `docker-compose.yml`, a section in `docs/gates.md`, a row in `docs/legacy-systems.md`, tests, and a `verify/` case where the upstream can run in a container. `CONTRIBUTING.md` is the checklist.
 - Import third-party drivers **inside the method that uses them**, never at module level: a worker without `pymodbus` must still load every other DAG, and a test enforces it.
 - Use the shared machinery instead of reimplementing it (`FieldMap` for a `fields:` block, `client_for` for HTTP, `parse_stamp` for timestamps, `PollingGate` for an upstream with no history, `FileDropGate` for files).
 - Every `controlledProperty` a gate emits is registered in `core/vocab.py` and `docs/properties.md`, with its unit, kind (instant / delta / register / state) and aggregation rule. Renaming one mints a new summary id and orphans the old series.

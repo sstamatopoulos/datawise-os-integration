@@ -8,6 +8,30 @@ and a migration note.
 
 ## Unreleased
 
+### Added
+
+- **`verify/`: every gate against real upstream software.** A compose file of
+  real servers seeded with known values — net-snmp, Mosquitto, PostgreSQL,
+  MariaDB, InfluxDB 1.8 and 2, Prometheus, Orion 3 and 4, STH-Comet, an SFTP
+  and an FTP server, nginx, and protocol servers for Modbus, OPC UA, S7 and
+  BACnet; with `--profile heavy`, ThingsBoard, Zabbix, Orion-LD with TRoE and
+  Mintaka, and QuantumLeap — and a runner in the platform's own image that
+  checks every value each gate returns: 32 harness gates over 20 types.
+  With `open_meteo` and `nordpool`, which run against their live services,
+  22 of the 24 types have now worked against a real upstream; `obix` (needs a
+  Niagara station) and `entsoe` (needs a token) have not. The light profile runs in CI on every push (`upstreams`), the
+  heavy one weekly (`upstreams-heavy.yml`). See `verify/README.md`.
+- **`status:` for `snmp` and `http_json`**: battery, signal, uptime or
+  firmware read into attributes of the Device entity on every run, which no
+  gate did before. Names the platform writes itself (`location`,
+  `controlledProperty`, ...) are refused when the gate is built
+  (`core/statusmap.py`, `docs/gates.md#status`).
+- `temporal_url` for `ngsi_ld`: Orion-LD has no temporal API of its own, so on
+  FIWARE's stack entities (Orion-LD, for `entity_type` discovery) and history
+  (Mintaka) are two services. Scorpio and Stellio keep using `url` alone.
+- `sth_page_size` for `ngsi_v2`, SNMPv3 SHA-2 and AES-192/256, `retries` for
+  `snmp`.
+
 ### Changed
 
 - **Airflow 3.3.2** (from 3.0.6), on Python 3.12. The image runs SQLAlchemy
@@ -22,9 +46,34 @@ and a migration note.
   3.0.6's pins, for Python 3.12, into a 3.3.2 image that defaults to 3.13.
 - The compose image is tagged `datagates-airflow:local` instead of carrying a
   version number that nothing kept in step.
+- Gate drivers: `pysnmp>=7.1` (was `<6`), `BAC0>=2024.9` (the asyncio
+  releases), and `python-snap7>=3.0`, which is pure Python and so is now
+  installed with the others instead of being left out for want of a native
+  library.
 
 ### Fixed
 
+Four gates that passed every unit test did not work against a real upstream.
+The unit tests mock each gate's transport at one method; `verify/` is what
+exercised that method.
+
+- **`snmp` failed on its first request in every image shipped so far.** The
+  image installed pysnmp 5.1, which imports `pyasn1.compat.octets`; Airflow's
+  constraints pin a pyasn1 that no longer has it (0.6.1 under Airflow 3.0.6,
+  0.6.4 under 3.3.2). The gate now uses pysnmp 7's asyncio API. An unknown
+  SNMPv3 protocol name used to map to "none", which pysnmp reads as no
+  authentication; it is now refused when the gate is built.
+- **`bacnet` stored nothing.** Every BAC0 since 2024.9 is asyncio, so `read()`
+  returned an un-awaited coroutine for every point, and BAC0's threads then
+  kept the task process alive after it finished. The gate opens BAC0 as an
+  async context manager per read, which also closes it.
+- **`ngsi_v2` could not read STH-Comet.** It asked for `hLimit=10000`, and
+  STH-Comet answers 400 to anything above its `maxPageSize` (100 by default).
+  It now pages by `hOffset`.
+- **`zabbix` dropped every unsigned item on a device that also had a float
+  one.** It asked for float history and fell back to unsigned only when that
+  came back empty. It now reads each item's `value_type` with `item.get` once
+  and queries each history type on its own.
 - **`verify_platform.py --gate X` judged other gates' summaries.** It matched a
   gate's summaries by `dataProvider` or `source`, which two gates on the same
   upstream share: with `weather_observed` paused, `--gate weather_forecast`

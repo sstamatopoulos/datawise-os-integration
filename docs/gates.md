@@ -103,6 +103,27 @@ Available in every HTTP gate (`http_json`, `http_xml`, `http_csv`, `obix`,
 still there for anything unusual. Credentials belong in `.env` and are
 referenced as `${VAR}`; nothing secret goes in the YAML.
 
+### `status:`
+
+Values that describe a Device rather than measure something — battery
+charge, signal, uptime, firmware — land as attributes of the Device entity on
+every run, where an operator looks, instead of as series. `snmp` and
+`http_json` read them; the run DAG's `refresh_status` task appends them with
+POST /attrs.
+
+```yaml
+status:
+  "1.3.6.1.2.1.1.3.0": {attribute: upTimeSeconds, scale: 0.01}    # snmp: keyed by OID
+  battery: {attribute: batteryLevel, scale: 0.01}                  # http_json: keyed by JSON path
+  fw:      {attribute: firmwareVersion, type: text}                # "3.1" stays text
+  rssi: rssi                                                       # shorthand
+```
+
+Names the platform writes itself (`location`, `controlledProperty`,
+`lastIngestedAt` and the rest) are refused when the gate is built. A device
+whose status read fails keeps its previous attributes; a status refresh never
+fails a run.
+
 ### Placeholders
 
 In `url`, `params`, `body` and PromQL: `{device_id}`, `{start_iso}`,
@@ -135,10 +156,10 @@ way to get a legacy plant's history in.
 | Type | Speaks to | History | Needs |
 |---|---|---|---|
 | [`modbus`](#modbus) | Modbus/TCP and RTU-over-TCP: PLCs, meters, inverters, gateways | poll | `pymodbus` |
-| [`bacnet`](#bacnet) | BACnet/IP building management systems | poll | `BAC0`, host networking |
+| [`bacnet`](#bacnet) | BACnet/IP building management systems | poll | `BAC0` 2024.9+ |
 | [`opcua`](#opcua) | OPC UA servers, SCADA, OPC Classic wrappers | poll or server historian | `asyncua` |
-| [`s7`](#s7) | Siemens S7-300/400/1200/1500 | poll | `python-snap7` + native library |
-| [`snmp`](#snmp) | UPS, PDUs, generators, network-attached meters | poll | `pysnmp` |
+| [`s7`](#s7) | Siemens S7-300/400/1200/1500 | poll | `python-snap7` 3+ |
+| [`snmp`](#snmp) | UPS, PDUs, generators, network-attached meters | poll | `pysnmp` 7+ |
 | [`csv_drop`](#csv_drop) | CSV/TSV files in a directory | full | — |
 | [`excel_drop`](#excel_drop) | `.xlsx` workbooks | full | `openpyxl` |
 | [`xml_drop`](#xml_drop) | XML meter exports, billing files | full | — |
@@ -163,6 +184,11 @@ way to get a legacy plant's history in.
 in the image by default. A missing one costs you that gate type only: the
 drivers are imported inside the method that uses them, and CI proves the DAG
 bag still builds without any of them.
+
+Every type except `obix` and `entsoe` is also run against real upstream
+software in `verify/` — net-snmp, Mosquitto, PostgreSQL, Orion, ThingsBoard,
+Zabbix and the rest — and its values checked one by one. What each case covers,
+and what a pass does not mean, is in [`verify/README.md`](../verify/README.md).
 
 ---
 
@@ -212,10 +238,16 @@ mapped to 1/0. A point that is out of service or unreliable still answers,
 usually with its last good value or a sentinel: use `invalid:`, there is no
 other way to tell.
 
-**Deployment is the hard part.** BACnet relies on broadcasts, so the worker
-needs a real address on the BACnet network: host networking or a routed
-macvlan. A bridged container cannot receive them. This is the one gate whose
-deployment is not "just another container".
+**Networking.** Reading a device at a known `address` is unicast and works
+from an ordinary bridged container — `verify/` does exactly that. What needs a
+real address on the BACnet network (host networking or a routed macvlan) is
+anything broadcast: discovering devices with Who-Is, and reaching devices
+behind a BBMD or on MS/TP without a routed address. Give each device its
+address and the gate is just another container.
+
+BAC0 is asyncio since 2024.9; the gate opens it per read and closes it, which
+also releases UDP 47808 for the next task. Earlier BAC0 releases are a
+different, synchronous library and are not supported.
 
 ### opcua
 
@@ -251,6 +283,9 @@ stations, air handling plant.
 | field `type` | as modbus; everything is big-endian |
 | field `bit` | for `type: bool`, which bit of the byte |
 
+`python-snap7` is pure Python since 3.0, so the driver installs like any
+other; 2.x needed the native snap7 library on the host.
+
 Three things cost a day each: the **slot number** (a wrong one fails exactly
 like a firewall); **optimised block access must be off** in TIA Portal and
 PUT/GET communication enabled, both changes to the PLC program, so they need
@@ -267,7 +302,9 @@ OIDs of anything with a management agent.
 |---|---|
 | `version` | `1`, `2c` (default), `3` |
 | `community` | v1/v2c community |
-| `user`, `auth`, `privacy` | v3: `auth: {protocol: SHA, key: ...}`, `privacy: {protocol: AES, key: ...}` |
+| `user`, `auth`, `privacy` | v3: `auth: {protocol: SHA, key: ...}`, `privacy: {protocol: AES, key: ...}`; auth `MD5`, `SHA`, `SHA224`, `SHA256`, `SHA384`, `SHA512`; privacy `DES`, `3DES`, `AES`, `AES192`, `AES256` |
+| `retries` | per request, default 1 |
+| `status` | OIDs read into [status attributes](#status); a device entry's own `status:` adds to it |
 | `devices[]` | `id`, `name`, `host`, `port` (161), `ref_building`, `fields` |
 | field key | numeric OID with its instance suffix (`.0` for a scalar) |
 
@@ -276,6 +313,11 @@ the worker, and a MIB present in testing and missing in production fails in a
 way that looks like a network fault. SNMP has no decimals, so `scale: 0.1` is
 the rule rather than the exception — the MIB's DISPLAY-HINT says which. 32-bit
 counters wrap, so mark them `cumulative: true` and let the guard catch it.
+
+An unknown v3 protocol name is refused when the gate is built. It used to map
+to "none", which pysnmp takes as no authentication: a typo quietly turned
+authPriv into noAuthNoPriv. pysnmp 7 is required; 4.x and 5.x fail on their
+first request next to the pyasn1 that Airflow's constraints install.
 
 ---
 
@@ -370,6 +412,7 @@ Any REST endpoint returning JSON. The first thing to try for a web API.
 | `time_field`, `time_format` | dotted paths work: `meta.ts` |
 | `fields` | keyed by JSON field, dotted paths allowed |
 | `paginate` | `{style: page|offset, param, size_param, size, start, max_pages}` |
+| `status` | `{url, path, fields}`: a device's "info" call, read into [status attributes](#status) |
 | `devices[]` | `id`, `name`, `ref_building`, extra keys usable as placeholders |
 
 Paging stops at the first empty page, at a short page, or at `max_pages`.
@@ -444,8 +487,11 @@ generator fuel, room probes — with years of history.
 Item *keys* are not accepted: they are unique per host, not globally, and
 resolving them at run time breaks when a host is renamed. `history.get` needs
 the right type — `0` for floats, `3` for unsigned — and returns nothing at
-all, with no error, for the wrong one; the gate asks for floats and retries
-as unsigned, like the web interface does. Housekeeping deletes history after
+all, with no error, for the wrong one. The gate asks `item.get` for each
+item's type once and queries each type on its own; the account therefore
+needs read access to the items, not only to their history. (It used to try
+floats and fall back to unsigned only when that was empty, which dropped
+every unsigned item on a device that also had a float one.) Housekeeping deletes history after
 7 to 31 days, so a backfill stops at that horizon, not at `history_start`.
 
 ### thingsboard
@@ -569,6 +615,7 @@ through its temporal API.
 | Option | Meaning |
 |---|---|
 | `url` | the other broker |
+| `temporal_url` | where its temporal API is, if not at `url`: Mintaka, for Orion-LD |
 | `auth`, `tenant` | `tenant` becomes `NGSILD-Tenant` |
 | `context` | the `@context` sent as a Link header |
 | `entity_type` | discover every entity of this type at init, instead of listing devices |
@@ -584,6 +631,11 @@ Smart Data Model context: send the matching `context:`. That is the same trap
 this platform avoids for its own entities — see the decision log in
 `ROADMAP.md`.
 
+Orion-LD serves no temporal API itself: it writes changes to TimescaleDB
+(`-troe`) and Mintaka answers `/temporal` from there. Against FIWARE's stack,
+`url` is Orion-LD and `temporal_url` is Mintaka; Scorpio and Stellio serve both
+on one address.
+
 ### ngsi_v2
 
 FIWARE as it was: Orion v2 with QuantumLeap or STH-Comet. Running both and
@@ -595,6 +647,7 @@ mirroring one is in practice the cheapest migration path.
 | `history` | `quantumleap` (default), `sth`, or `none` (poll current values) |
 | `history_url` | where that component is |
 | `service`, `service_path` | `Fiware-Service` and `Fiware-ServicePath` |
+| `sth_page_size` | values per STH-Comet request, default 100 (STH-Comet's own `maxPageSize`) |
 | `devices[]` | `id`, `name`, `entity_type`, `ref_building`, `fields` |
 
 The tenant is two headers and they must match what the entity was created
@@ -603,6 +656,13 @@ list rather than an error, so "no data" usually means "wrong service". STH
 stores `recvTime` — when the broker received the notification, not when the
 observation happened — so prefer QuantumLeap where both exist and treat an
 STH backfill as approximate.
+
+STH-Comet refuses any page larger than its `maxPageSize` with a 400, so the
+gate pages by `hOffset`; raise `sth_page_size` only if the operator raised
+`maxPageSize`. Two facts about the stack itself, found while verifying the
+gate: STH-Comet 2.10 accepts only `attrsFormat: legacy` notifications, which
+Orion 4 no longer sends, so a site with STH-Comet is a site on Orion 3.x; and
+it cannot use MongoDB 6 — keep that stack on MongoDB 4.4.
 
 ---
 

@@ -29,8 +29,9 @@ questions for people rather than for a scanner.
    you configure a backfill or accept that the series starts now.
 4. **What is the network path?** A gate runs in a container on your side; the
    upstream is on a building network, behind a firewall, possibly on a private
-   APN. BACnet additionally needs broadcasts, which containers do not get by
-   default.
+   APN. BACnet reads a device at a known address by unicast, which works from
+   any container; only discovery by broadcast (Who-Is) and devices behind a
+   BBMD need host or macvlan networking.
 
 ## What you have → which gate
 
@@ -57,7 +58,7 @@ questions for people rather than for a scanner.
 | EV chargers via a CSMS (OCPP) | [`http_json`](gates.md#http_json) or [`mqtt`](gates.md#mqtt) | Talk to the CSMS, never to OCPP directly; that protocol is a control channel. |
 | LoRaWAN (ChirpStack, The Things Stack), any MQTT feed | [`mqtt`](gates.md#mqtt) | Dotted field paths reach into the network server's nested payload. |
 | ThingsBoard | [`thingsboard`](gates.md#thingsboard) | |
-| A FIWARE deployment from 2016 (Orion v2, STH, QuantumLeap) | [`ngsi_v2`](gates.md#ngsi_v2) | Run both and mirror one; that is the cheapest migration path there is. |
+| A FIWARE deployment from 2016 (Orion v2, STH, QuantumLeap) | [`ngsi_v2`](gates.md#ngsi_v2) | Run both and mirror one; that is the cheapest migration path there is. If it has STH-Comet it is on Orion 3.x (STH-Comet only takes the `legacy` notifications Orion 4 dropped); leave that pairing alone rather than upgrade Orion under it. |
 | Another NGSI-LD broker (a city platform, a partner pilot) | [`ngsi_ld`](gates.md#ngsi_ld) | Federation, not migration. |
 | An InfluxDB 1.8 behind somebody's Grafana | [`influx_source`](gates.md#influx_source) | |
 | Prometheus | [`prometheus`](gates.md#prometheus) | Gives its short-retention series a long-retention home. |

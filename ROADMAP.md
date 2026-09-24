@@ -25,7 +25,7 @@ everything pilot-specific was left out on purpose:
 The private repository stays the production system. This one is the reusable
 framework. Improvements made here can be ported back, and vice versa, by hand.
 
-## 2. What exists now (v0.2.0, unreleased)
+## 2. What exists now (0.2.1 and unreleased work)
 
 | Area | State |
 |---|---|
@@ -100,22 +100,52 @@ framework. Improvements made here can be ported back, and vice versa, by hand.
   machine already had something on 80/443 and the stack was brought up on
   `HTTP_PORT`/`HTTPS_PORT` instead.
 
-### Not yet verified — do these first
+### Verified against real upstream software (`verify/`), 2026-09-24
 
-1. **Eighteen of the nineteen new gates have not touched a real upstream.**
-   `sql` has (SQLite, above), and getting it right took one configuration
-   mistake and one framework fix. The rest are written from protocol and API
-   knowledge and tested against recorded payloads with the transport mocked at
-   one method. Expect the first real Modbus, BACnet, S7, oBIX or SOAP endpoint
-   to need a fix; that is what the one-method seam is for. Prioritise by what
-   the pilots actually have.
-2. **Everything credentialed.** All three credential-free gates have run; no
-   gate needing a token, a password or a network route to a device has.
-3. **A gate that actually returns `status()` attributes.** The task runs and
-   handles the empty case -- every weather run reports "no status attributes for
-   this gate" -- but no built-in gate implements it, so nothing has ever patched
-   battery or signal onto a Device. Implementing it for `http_json` and `snmp`
-   is an M2 item; verifying it comes with that.
+The harness in `verify/` runs every gate type it can against real upstream
+software seeded with known values, inside the platform's own image, and checks
+every value that comes back (`verify/README.md` has the table). 32 harness
+gates over 20 types, all passing from a clean start; the light profile runs in CI on every push,
+the heavy one weekly. It found four gates that passed every unit test and did
+not work at all -- `snmp`, `bacnet`, `ngsi_v2` through STH-Comet, and `zabbix`
+for unsigned items (§3) -- which is the measure of what "tested against
+recorded payloads" was worth on its own.
+
+- Field protocols: Modbus/TCP (pymodbus server), SNMP v2c and v3 authPriv
+  (net-snmp), OPC UA present values, login and HistoryRead (asyncua server),
+  S7 (snap7 server), BACnet/IP (bacpypes3 device).
+- Messaging and stores: MQTT with persistent sessions (Mosquitto), SQL long
+  and wide (PostgreSQL with naive local time, MariaDB), InfluxDB 1.8 and 2,
+  Prometheus, Orion 4, STH-Comet behind Orion 3.12, QuantumLeap on CrateDB,
+  Orion-LD with TRoE and Mintaka.
+- Files and web: CSV, Excel (written by XlsxWriter), XML, SFTP (OpenSSH), FTP
+  (vsftpd), REST with a bearer token, XML and SOAP with basic auth, a cp1257
+  CSV export -- each behind a server that refuses a wrong request.
+- Platforms: ThingsBoard 4.0, Zabbix 7.0 with a token and with a login.
+- **Everything credentialed** that the above implies: passwords (SQL, InfluxDB
+  1.8, MQTT, SFTP, FTP, OPC UA, ThingsBoard, Zabbix), tokens (InfluxDB 2,
+  Zabbix, bearer), SNMPv3 keys.
+- **`status()`**, implemented for `snmp` and `http_json`, returns Device
+  attributes against net-snmp and nginx -- and end to end on the platform's
+  own stack: an `snmp` gate pointed at the harness's net-snmp, its run DAG's
+  `refresh_status` task reporting "status patched on 1/1 devices", and the
+  Device read back from Orion-LD with `batteryCharge 0.87`, the agent's
+  `sysLocation` as text and a live uptime. The first time anything has written
+  a status attribute onto a Device.
+
+### Not yet verified
+
+1. **The pilots' own devices.** The harness proves each gate against a real
+   implementation of its protocol or product, not against a given vendor's
+   firmware. The first real Modbus meter, BACnet controller or S7 PLC can
+   still differ; `datagates fetch` against it is the check, and a finding
+   belongs in the gate's docstring and a `verify/` case.
+2. **`obix`** has no open implementation to run (it needs a Niagara station),
+   and **`entsoe`** needs an ENTSO-E token. Both are tested on recorded
+   payloads only.
+3. **BACnet discovery by broadcast** and devices behind a BBMD. Reading a
+   device at a known address is proven; Who-Is is not used by the gate and
+   needs host or macvlan networking in any case.
 
 ## 3. Decisions and why (do not relitigate without reading)
 
@@ -338,6 +368,37 @@ warnings.
   An inbound SFTP drop is still worth adding for partners who insist on
   pushing; `csv_drop` over a mounted volume already covers it.
 
+- **Prove the method the unit tests mock.** Every gate's unit tests mock its
+  transport at one method, which proves the parsing and nothing about the
+  method. `verify/` runs that method against real upstream software and checks
+  every value. On its first run it found four gates that were green in CI and
+  dead in practice: `snmp` (pysnmp 5 cannot import next to the pyasn1 in
+  Airflow's constraints, so it failed on its first GET in every image shipped
+  before 0.3), `bacnet` (BAC0 is asyncio since 2024.9; the gate called a
+  coroutine without awaiting it and stored nothing), `ngsi_v2` with STH-Comet
+  (`hLimit` above STH's `maxPageSize` is a 400), and `zabbix` (unsigned items
+  were never read on a device that also had a float one). A new gate type gets
+  a `verify/` case wherever its upstream can run in a container; a gate
+  change that touches the transport is re-run there. Found 2026-09-24.
+- **Simulators are pinned to other releases than the gates' drivers.**
+  pymodbus 3.8 serves the Modbus gate's pymodbus 3.15, asyncua 1.1 serves
+  asyncua 2.0, and so on, so a gate is not only shown to agree with its own
+  library. Where a real product exists as a container (net-snmp, Mosquitto,
+  Orion, STH-Comet, ThingsBoard, Zabbix), the product is used, not a mock.
+- **Upstream facts the harness established,** each now in the gate's
+  docstring: STH-Comet 2.10 takes only `attrsFormat: legacy` notifications,
+  which Orion 4 refuses to send, so STH-Comet means Orion 3.x; STH-Comet 2.10
+  cannot use MongoDB 6; Zabbix drops `history.push` values for items its
+  server has not loaded into its configuration cache yet, while answering
+  "success"; a BACnet device at a known address is readable by unicast from a
+  bridged container; pymodbus's datastore adds 1 to every wire address.
+- **Status attributes are Device Properties, not series.** Battery, signal and
+  firmware land on the Device on every run (`status:` in `snmp` and
+  `http_json`, `core/statusmap.py`) and hold the latest value only. The run
+  DAG appends whatever `status()` returns, so the names are checked when the
+  gate is built: a `status:` entry called `location` or `controlledProperty`
+  would otherwise overwrite the GeoProperty or the summary contract.
+
 ### Project
 
 - **Caddy, not nginx, in front of everything.** Confirmed 2026-09-22. It
@@ -477,7 +538,7 @@ by somebody remembering to check.
       stop re-implementing it (`core/httpclient.py`). Done 2026-09-22.
 - [ ] `dags/health_check.py`: daily DAG that counts entities per gate, flags summaries whose `lastReadingAt` is older than the gate's cadence (`core.cadence.expected_interval` already computes it), optionally emails (SMTP via env, off by default). Reuse the check functions in `scripts/verify_platform.py` rather than writing them twice.
 - [ ] `dags/dq_weekly_report.py`: per-device data-quality report entities (`DataQualityReport`), ported from production: gaps, out-of-range values, counters running backwards.
-- [ ] Gate `status()` for `http_json` and `snmp` (map a "latest values" endpoint or a set of health OIDs to Device attributes) so battery/signal style health lands on entities.
+- [x] Gate `status()` for `http_json` and `snmp` (map a "latest values" endpoint or a set of health OIDs to Device attributes) so battery/signal style health lands on entities. Done 2026-09-24 (`status:`, `core/statusmap.py`), verified against real upstreams in `verify/` and end to end onto a Device in Orion-LD (§2).
 - [ ] Surface the counter guard's rejections as an entity attribute or a metric, not only a log line.
 
 ### M3 — More gates
@@ -488,7 +549,10 @@ by somebody remembering to check.
 - [x] Files: `excel_drop`, `xml_drop`, `remote_drop` (SFTP/FTPS/FTP), with `FileDropGate` as their shared base. Done 2026-09-22; this supersedes the planned SFTP service in compose (see §3).
 - [x] Web: `http_xml` (including SOAP), `http_csv`, `obix` (Tridium Niagara), `zabbix`, `entsoe`. Done 2026-09-22.
 - [ ] Pulse-counter style "readers with inputs" as a documented `http_json` recipe (the production indoor-air sub-meter mapping), or a small gate if placeholders are not enough.
-- [ ] Real-upstream verification pass over the new gates (§2 item 1), starting with whichever the pilots have.
+- [x] Real-upstream verification pass over the new gates. Done 2026-09-24 as `verify/`: 32 harness gates over
+      20 types against real upstream software, in CI on every push (light) and weekly (heavy). It found and
+      fixed four gates that did not work (`snmp`, `bacnet`, `ngsi_v2` + STH-Comet, `zabbix` unsigned items);
+      see §2 and §3. Still open: the pilots' own devices, `obix`, `entsoe`.
 
 ### M4 — Consumers
 

@@ -38,7 +38,13 @@ A built-in gate ships with:
   `docs/legacy-systems.md` if it maps to identifiable products;
 - tests in the matching `tests/test_gates_*.py` that exercise `discover()`
   and `fetch()` on a recorded payload, with the transport mocked at one
-  method. No test may touch the network.
+  method. No test may touch the network;
+- **a case in `verify/`** wherever the upstream can run in a container: the
+  real server (or an independent implementation of its protocol) seeded with
+  known values, and the values checked in `verify/expect.yaml`. That is the
+  only test of the one method the unit tests mock, and it is where SNMP,
+  BACnet and STH-Comet turned out not to work at all despite green unit
+  suites. See [verify/README.md](verify/README.md).
 
 The docstring findings are the part that cannot be reconstructed later. "The
 archive serves no visibility", "an empty answer is a 400, not a 204", "this

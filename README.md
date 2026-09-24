@@ -223,6 +223,15 @@ inside the method that uses it, so a missing package costs you that one gate
 type and nothing else. `requirements-gates.txt` has them all and the image
 installs it by default.
 
+**Every type except `obix` and `entsoe` has run against real upstream
+software**, not only against recorded payloads: `verify/` starts net-snmp,
+Mosquitto, PostgreSQL, MariaDB, InfluxDB, Prometheus, Orion, STH-Comet,
+QuantumLeap, Orion-LD with Mintaka, ThingsBoard, Zabbix, SFTP and FTP servers
+and protocol servers for Modbus, OPC UA, S7 and BACnet, seeds them with known
+values, and checks every value each gate returns. CI runs it on every push.
+What it covers and what a pass does not mean are in
+[verify/README.md](verify/README.md).
+
 ## Repository layout
 
 ```
@@ -240,6 +249,7 @@ scripts/verify_platform.py   checks a live deployment: model, bridge, freshness,
 scripts/integration_test.sh  runs the weather cycle against a running stack and asserts it (CI runs this)
 scripts/mqtt_spool.py        the always-on subscriber for mqtt gates in spool mode
 tests/                       unit tests, no network
+verify/                      every gate against real upstream software, values checked one by one
 docker-compose.yml           Caddy (TLS, access control) + Airflow + Orion-LD + MongoDB + InfluxDB
 proxy/Caddyfile              the proxy's routes and the broker's API-key check
 ```

@@ -36,8 +36,11 @@ has the summary in hand can query history with no lookup table.
 it. `dataGate` names the gate that owns the device. `lastIngestedAt` is the
 ingestion watermark in epoch milliseconds, for the pipelines; consumers
 should read a summary's `lastReadingAt` instead. Gate-specific attributes
-(coordinates as the `location` GeoProperty, upstream ids, status such as
-battery or signal) sit alongside.
+(coordinates as the `location` GeoProperty, upstream ids) sit alongside, and
+so do status attributes such as `batteryLevel` or `rssi`: plain Properties,
+named in the gate's `status:` block and refreshed on every run (see
+[gates.md](gates.md#status)). They hold the latest value only; nothing about
+them is kept as a series.
 
 ## DeviceMeasurement (summary)
 
