@@ -33,19 +33,19 @@ Documentation = "https://github.com/sstamatopoulos/datawise-os-integration/tree/
 Issues = "https://github.com/sstamatopoulos/datawise-os-integration/issues"
 
 # One extra per group of gates, so a deployment installs the drivers of the
-# upstreams it actually has. `pip install .[all-gates]` takes the lot except
-# python-snap7, which needs a native library on the host (see docs/gates.md).
+# upstreams it actually has. `pip install .[all-gates]` takes the lot; none of
+# them needs a native library any more (python-snap7 is pure Python since 3.0).
 [project.optional-dependencies]
 modbus = ["pymodbus>=3.6,<4"]
-bacnet = ["BAC0>=23.7"]
+bacnet = ["BAC0>=2024.9"]
 opcua = ["asyncua>=1.1"]
-snmp = ["pysnmp>=4.4,<6"]
-s7 = ["python-snap7>=2.0"]
+snmp = ["pysnmp>=7.1"]
+s7 = ["python-snap7>=3.0"]
 excel = ["openpyxl>=3.1"]
 sftp = ["paramiko>=3.4"]
 mqtt = ["paho-mqtt>=2.1"]
 sql = ["SQLAlchemy>=2.0"]
-all-gates = ["pymodbus>=3.6,<4", "BAC0>=23.7", "asyncua>=1.1", "pysnmp>=4.4,<6",
+all-gates = ["pymodbus>=3.6,<4", "BAC0>=2024.9", "asyncua>=1.1", "pysnmp>=7.1", "python-snap7>=3.0",
              "openpyxl>=3.1", "paramiko>=3.4", "paho-mqtt>=2.1", "SQLAlchemy>=2.0"]
 dev = ["pytest", "ruff", "openpyxl", "SQLAlchemy", "paho-mqtt"]
 

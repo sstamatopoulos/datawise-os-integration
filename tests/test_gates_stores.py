@@ -268,6 +268,29 @@ def test_ngsi_v2_sth_shape_uses_recv_time(doc_of):
         ("co2", 445.0, "2026-09-16T15:00:00Z"), ("temperature", 21.4, "2026-09-16T15:00:00Z")]
 
 
+def test_ngsi_v2_sth_pages_within_the_servers_max_page_size(doc_of):
+    # STH-Comet answers 400 to any hLimit above its maxPageSize (100 by
+    # default); the gate used to ask for 10 000 at once. Found against a real
+    # STH-Comet by verify/.
+    gate = _ngsi_v2(history="sth")
+    stored = 207                                   # two full pages and a short one
+
+    def answer(url, params):
+        if not url.endswith("/attributes/co2"):
+            return {"contextResponses": [{"contextElement": {"attributes": [{"name": "temperature", "values": []}]}}]}
+        first = params["hOffset"]
+        values = [{"recvTime": f"2026-09-16T15:{n // 60:02d}:{n % 60:02d}.000Z", "attrValue": 400 + n}
+                  for n in range(first, min(first + params["hLimit"], stored))]
+        return {"contextResponses": [{"contextElement": {"attributes": [{"name": "co2", "values": values}]}}]}
+
+    with patch.object(gate.client, "get_json", side_effect=answer) as get:
+        samples = gate.fetch(doc_of(gate), START, END)
+    asked = [(c.kwargs["params"]["hLimit"], c.kwargs["params"]["hOffset"])
+             for c in get.call_args_list if c.args[0].endswith("/attributes/co2")]
+    assert asked == [(100, 0), (100, 100), (100, 200)]
+    assert len(samples) == stored
+
+
 def test_ngsi_v2_without_a_history_component_polls_current_values(doc_of):
     gate = _ngsi_v2(history="none")
     assert gate.rolling is True and gate.backfill_mode == "none"

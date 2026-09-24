@@ -11,18 +11,19 @@
 
 # -- field protocols ---------------------------------------------------
 pymodbus>=3.6,<4          # modbus
-BAC0>=23.7                # bacnet — also needs host or macvlan networking for
-                          #          BACnet broadcasts; a bridged container
-                          #          cannot receive them (see docs/gates.md)
+BAC0>=2024.9              # bacnet — the asyncio releases (bacpypes3); 23.x and
+                          #          older are a different, synchronous library.
+                          #          Reading a device at a known address works
+                          #          from a bridged container; discovery by
+                          #          broadcast needs host or macvlan networking
+                          #          (see docs/gates.md)
 asyncua>=1.1              # opcua
-pysnmp>=4.4,<6            # snmp — the gate uses the synchronous hlapi. pysnmp 6
-                          #        reorganised it into v1arch/v3arch, so either
-                          #        stay below 6 or adapt SnmpGate._get, which is
-                          #        the one method that touches the library.
-# python-snap7>=2.0       # s7 — needs the native snap7 shared library as well
-                          #      (apt: libsnap7-1, or build from sourceforge),
-                          #      so it is commented out: uncomment it in a
-                          #      deployment that has installed the library.
+pysnmp>=7.1               # snmp — 7 or newer: 4.x and 5.x import
+                          #        pyasn1.compat.octets, which the pyasn1 in
+                          #        Airflow's constraints no longer has, so they
+                          #        fail on the first request inside the image
+python-snap7>=3.0         # s7 — pure Python since 3.0; 2.x needed the native
+                          #      snap7 library on the host
 
 # -- files and transports ----------------------------------------------
 openpyxl>=3.1             # excel_drop (.xlsx only; .xls is not supported)

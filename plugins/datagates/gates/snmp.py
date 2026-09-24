@@ -46,13 +46,20 @@ Two things worth knowing:
   Mark such fields `cumulative: true` so the counter guard catches the
   wrap instead of writing a value no meter could have produced.
 
-Needs the `pysnmp` extra (pip install -r requirements-gates.txt). The gate
-uses pysnmp's synchronous high-level API, which release 6 reorganised into
-`v1arch`/`v3arch`; requirements-gates.txt pins below 6, and adapting to it
-means changing `_get`, the one method that touches the library.
+- **pysnmp below 7 cannot run next to Airflow.** Airflow's constraints pin
+  pyasn1 0.6.1 or newer, which removed `pyasn1.compat.octets`, and pysnmp
+  4.x and 5.x import it on the first request. Every image this project
+  shipped before 0.3 installed pysnmp 5.1 and so had an SNMP gate that failed
+  on its first GET; the unit tests patch `_get` and could not see it. Found
+  by the verification harness against net-snmp (verify/). pysnmp 7 is
+  asyncio-only, so `_get` runs one event loop per device read.
+
+Needs the `pysnmp` extra, 7 or newer (pip install -r requirements-gates.txt).
+`_get` is the one method that touches the library.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -60,6 +67,15 @@ from datagates.core.fieldmap import FieldMap
 from datagates.gates.polling import PollingGate
 
 log = logging.getLogger(__name__)
+
+# YAML name -> pysnmp attribute, resolved against the library only when a
+# request is made, so the module imports without pysnmp installed.
+AUTH_PROTOCOLS = {"MD5": "usmHMACMD5AuthProtocol", "SHA": "usmHMACSHAAuthProtocol",
+                  "SHA224": "usmHMAC128SHA224AuthProtocol", "SHA256": "usmHMAC192SHA256AuthProtocol",
+                  "SHA384": "usmHMAC256SHA384AuthProtocol", "SHA512": "usmHMAC384SHA512AuthProtocol"}
+PRIV_PROTOCOLS = {"DES": "usmDESPrivProtocol", "3DES": "usm3DESEDEPrivProtocol",
+                  "AES": "usmAesCfb128Protocol", "AES192": "usmAesCfb192Protocol",
+                  "AES256": "usmAesCfb256Protocol"}
 
 
 class SnmpGate(PollingGate):
@@ -76,8 +92,18 @@ class SnmpGate(PollingGate):
         self.user = str(self.option("user", ""))
         self.auth = dict(self.option("auth") or {})
         self.privacy = dict(self.option("privacy") or {})
+        self.retries = int(self.option("retries", 1))
         if self.version == "3" and not self.user:
             raise ValueError(f"{self.key}: SNMPv3 needs options.user")
+        # Checked here, not at the first request: an unknown name used to map
+        # to None, which pysnmp reads as "no authentication" -- a typo in the
+        # YAML quietly downgraded authPriv to noAuthNoPriv.
+        if self.version == "3":
+            for block, table in (("auth", AUTH_PROTOCOLS), ("privacy", PRIV_PROTOCOLS)):
+                given = getattr(self, block)
+                name = str(given.get("protocol", "SHA" if block == "auth" else "AES")).upper()
+                if given.get("key") and name not in table:
+                    raise ValueError(f"{self.key}: {block}.protocol {name!r} must be one of {', '.join(table)}")
         for entry in self.specs.values():
             if not entry.get("host"):
                 raise ValueError(f"{self.key}: device {entry['id']} needs a host")
@@ -86,31 +112,39 @@ class SnmpGate(PollingGate):
         return {"snmpHost": f"{entry['host']}:{entry.get('port', 161)}"}
 
     # -- upstream ----------------------------------------------------------
-    def _auth_data(self):
+    def _auth_data(self, api):
         """pysnmp's authentication object for the configured version."""
-        from pysnmp.hlapi import CommunityData, UsmUserData, usmAesCfb128Protocol, usmHMACSHAAuthProtocol
-
         if self.version != "3":
-            return CommunityData(self.community, mpModel=0 if self.version == "1" else 1)
-        protocols = {"SHA": usmHMACSHAAuthProtocol, "AES": usmAesCfb128Protocol}
-        return UsmUserData(self.user,
-                           authKey=self.auth.get("key") or None,
-                           privKey=self.privacy.get("key") or None,
-                           authProtocol=protocols.get(str(self.auth.get("protocol", "SHA")).upper()),
-                           privProtocol=protocols.get(str(self.privacy.get("protocol", "AES")).upper()))
+            return api.CommunityData(self.community, mpModel=0 if self.version == "1" else 1)
+        auth_key, priv_key = self.auth.get("key") or None, self.privacy.get("key") or None
+        auth_name = str(self.auth.get("protocol", "SHA")).upper()
+        priv_name = str(self.privacy.get("protocol", "AES")).upper()
+        return api.UsmUserData(
+            self.user, authKey=auth_key, privKey=priv_key,
+            authProtocol=getattr(api, AUTH_PROTOCOLS[auth_name]) if auth_key else api.usmNoAuthProtocol,
+            privProtocol=getattr(api, PRIV_PROTOCOLS[priv_name]) if priv_key else api.usmNoPrivProtocol)
 
     def _get(self, entry: dict[str, Any], oids: list[str]) -> dict[str, Any]:
-        """One GET for every OID of a device. pysnmp's high-level API is
-        a generator that yields once per request."""
-        from pysnmp.hlapi import ContextData, ObjectIdentity, ObjectType, SnmpEngine, UdpTransportTarget, getCmd
+        """One GET for every OID of a device: {oid: value}. An OID the agent
+        does not have is left out rather than returned as a noSuchObject."""
+        return asyncio.run(self._get_async(entry, oids))
 
-        target = UdpTransportTarget((str(entry["host"]), int(entry.get("port", 161))), timeout=self.timeout)
-        objects = [ObjectType(ObjectIdentity(oid)) for oid in oids]
-        error_indication, error_status, _, var_binds = next(
-            getCmd(SnmpEngine(), self._auth_data(), target, ContextData(), *objects))
+    async def _get_async(self, entry: dict[str, Any], oids: list[str]) -> dict[str, Any]:
+        import pysnmp.hlapi.v3arch.asyncio as api  # imported here: optional dependency
+
+        engine = api.SnmpEngine()
+        try:
+            target = await api.UdpTransportTarget.create(
+                (str(entry["host"]), int(entry.get("port", 161))), timeout=self.timeout, retries=self.retries)
+            error_indication, error_status, _, var_binds = await api.get_cmd(
+                engine, self._auth_data(api), target, api.ContextData(),
+                *[api.ObjectType(api.ObjectIdentity(oid)) for oid in oids])
+        finally:
+            engine.close_dispatcher()
         if error_indication or error_status:
             raise ConnectionError(f"{self.key}: {entry['host']}: {error_indication or error_status.prettyPrint()}")
-        return {str(name): value for name, value in var_binds}
+        return {str(name): value for name, value in var_binds
+                if type(value).__name__ not in ("NoSuchObject", "NoSuchInstance", "EndOfMibView")}
 
     def read(self, device: dict[str, Any], entry: dict[str, Any], fields: FieldMap) -> dict[str, Any]:
         oids = [str(f.source) for f in fields]

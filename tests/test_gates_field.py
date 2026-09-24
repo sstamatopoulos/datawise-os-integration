@@ -8,6 +8,7 @@ touches it.
 from __future__ import annotations
 
 import struct
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
@@ -151,25 +152,47 @@ def test_bacnet_enumerations_become_numbers():
     assert numeric("faulty") == "faulty", "unknown text stays text and is dropped by the field map"
 
 
+class _FakeBac0:
+    """BAC0's application as the gate uses it: an async context manager with
+    an awaitable read(). A synchronous fake is what let the gate call a
+    coroutine without awaiting it and pass (see verify/, which found it)."""
+
+    def __init__(self, answer):
+        self.answer, self.requests, self.closed = answer, [], False
+
+    @asynccontextmanager
+    async def __call__(self):
+        try:
+            yield self
+        finally:
+            self.closed = True
+
+    async def read(self, request):
+        self.requests.append(request)
+        return self.answer(request)
+
+
 def test_bacnet_builds_the_request_string_and_drops_the_sentinel(doc_of):
     gate = _bacnet()
     doc = doc_of(gate)
     assert doc["bacnetAddress"] == "10.0.20.41"
-    answers = {"analogInput:1": 21.4, "binaryInput:3": "active", "analogInput:7": -9999}
-    with patch.object(gate, "_read_point", side_effect=lambda _a, point, _p: answers[point]) as read:
+    answers = {"analogInput 1": 21.4, "binaryInput 3": "active", "analogInput 7": -9999}
+    network = _FakeBac0(lambda request: answers[" ".join(request.split()[1:3])])
+    with patch.object(gate, "_network", network):
         samples = {s.controlled_property: s.value for s in gate.fetch(doc, NOW, NOW)}
-    assert read.call_args.args == ("10.0.20.41", "analogInput:7", "presentValue")
+    assert network.requests[-1] == "10.0.20.41 analogInput 7 presentValue"
     assert samples == {"temperature": 21.4, "occupancy": 1.0}, "the out-of-service sentinel is not a reading"
+    assert network.closed, "the BAC0 application must be closed, or its threads keep the task alive"
 
 
 def test_bacnet_one_dead_point_is_logged_not_fatal(doc_of, caplog):
     gate = _bacnet()
     doc = doc_of(gate)
-    def answer(_address, point, _property):
-        if point == "analogInput:1":
+    def answer(request):
+        if request.split()[1:3] == ["analogInput", "1"]:
             raise TimeoutError("no response")
         return 1
-    with patch.object(gate, "_read_point", side_effect=answer):
+    with patch.object(gate, "_network", _FakeBac0(answer)):
         samples = {s.controlled_property for s in gate.fetch(doc, NOW, NOW)}
     assert samples == {"occupancy", "co2"} and "unreadable" in caplog.text
 
@@ -274,6 +297,15 @@ def test_snmp_applies_the_implied_scale_of_an_integer_mib_value(doc_of):
 def test_snmp_v3_needs_a_user():
     with pytest.raises(ValueError, match="SNMPv3 needs"):
         _snmp(version="3")
+
+
+def test_snmp_v3_refuses_an_unknown_protocol_instead_of_dropping_authentication():
+    # An unknown name used to map to None, which pysnmp reads as "none": a
+    # typo quietly turned authPriv into noAuthNoPriv.
+    with pytest.raises(ValueError, match="auth.protocol 'SHA-1'"):
+        _snmp(version="3", user="u", auth={"protocol": "SHA-1", "key": "k" * 8})
+    assert _snmp(version="3", user="u", auth={"protocol": "sha256", "key": "k" * 8},
+                 privacy={"protocol": "AES256", "key": "p" * 8})
 
 
 def test_snmp_reports_an_oid_the_agent_ignored(doc_of, caplog):

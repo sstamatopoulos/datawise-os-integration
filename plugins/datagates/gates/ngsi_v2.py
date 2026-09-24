@@ -76,6 +76,7 @@ class NgsiV2Gate(Gate):
         self.service = str(self.option("service", ""))
         self.service_path = str(self.option("service_path", ""))
         self.limit = int(self.option("limit", 10000))
+        self.sth_page_size = int(self.option("sth_page_size", 100))    # STH-Comet's maxPageSize
         self.entries = self.devices_option()
         shared = self.option("fields") or {}
         self.maps = {str(e["id"]): FieldMap({**shared, **(e.get("fields") or {})},
@@ -130,16 +131,26 @@ class NgsiV2Gate(Gate):
 
     def _sth(self, entity_id: str, entity_type: str, attribute: str, start: datetime,
              end: datetime) -> list[tuple[str, str, Any]]:
-        body = self.client.get_json(
-            f"{self.history_url}/STH/v1/contextEntities/type/{entity_type}/id/{entity_id}"
-            f"/attributes/{attribute}",
-            params={"dateFrom": iso_z(start), "dateTo": iso_z(end), "hLimit": self.limit, "hOffset": 0}) or {}
-        responses = body.get("contextResponses") or []
-        if not responses:
-            return []
-        attributes = responses[0].get("contextElement", {}).get("attributes") or []
-        values = attributes[0].get("values") if attributes else []
-        return [(attribute, row.get("recvTime"), row.get("attrValue")) for row in values or []]
+        """Raw values, paged. STH-Comet answers 400 ("hLimit <= lastN <=
+        config.maxPageSize") to any hLimit above its maxPageSize, which is 100
+        unless the operator raised it -- so asking for 10 000 at once, as this
+        gate used to, fails against every default installation."""
+        out: list[tuple[str, str, Any]] = []
+        offset = 0
+        while len(out) < self.limit:
+            body = self.client.get_json(
+                f"{self.history_url}/STH/v1/contextEntities/type/{entity_type}/id/{entity_id}"
+                f"/attributes/{attribute}",
+                params={"dateFrom": iso_z(start), "dateTo": iso_z(end),
+                        "hLimit": self.sth_page_size, "hOffset": offset}) or {}
+            responses = body.get("contextResponses") or [{}]
+            attributes = responses[0].get("contextElement", {}).get("attributes") or [{}]
+            values = attributes[0].get("values") or []
+            out.extend((attribute, row.get("recvTime"), row.get("attrValue")) for row in values)
+            if len(values) < self.sth_page_size:
+                break
+            offset += len(values)
+        return out
 
     def _current(self, entity_id: str, attributes: list[str]) -> list[tuple[str, str, Any]]:
         body = self.client.get_json(f"{self.url}/v2/entities/{entity_id}",

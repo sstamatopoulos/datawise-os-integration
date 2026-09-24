@@ -48,6 +48,7 @@ Needs the `BAC0` extra (pip install -r requirements-gates.txt).
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -81,36 +82,39 @@ class BacnetGate(PollingGate):
         for entry in self.specs.values():
             if not entry.get("address"):
                 raise ValueError(f"{self.key}: device {entry['id']} needs a BACnet address")
-        self._network = None
 
     def device_attributes(self, entry: dict[str, Any]) -> dict[str, Any]:
         return {"bacnetAddress": str(entry["address"])}
 
     # -- upstream ----------------------------------------------------------
-    def _connect(self):
-        """One BAC0 network object per gate; creating several on the same
-        host fights over UDP 47808."""
-        if self._network is None:
-            import BAC0  # imported here: optional dependency
+    def _network(self):
+        """A BAC0 application, used as an async context manager so that its
+        UDP socket and background tasks are gone when the read is. One per
+        device read: two on the same host fight over UDP 47808, and the run
+        DAG reads a gate's devices one task at a time."""
+        import BAC0  # imported here: optional dependency
 
-            self._network = BAC0.lite(ip=self.bind) if self.bind else BAC0.lite()
-        return self._network
+        return BAC0.start(ip=self.bind) if self.bind else BAC0.start()
 
-    def _read_point(self, address: str, point: str, bacnet_property: str) -> Any:
+    async def _read_point(self, network, address: str, point: str, bacnet_property: str) -> Any:
         """BAC0 takes one whitespace-separated request string, which is why
         an address with a port must stay unquoted and unsplit."""
         object_type, _, instance = point.partition(":")
-        return self._connect().read(f"{address} {object_type} {instance} {bacnet_property}")
+        return await network.read(f"{address} {object_type} {instance} {bacnet_property}")
 
     def read(self, device: dict[str, Any], entry: dict[str, Any], fields: FieldMap) -> dict[str, Any]:
+        return asyncio.run(self._read_all(entry, fields))
+
+    async def _read_all(self, entry: dict[str, Any], fields: FieldMap) -> dict[str, Any]:
         address = str(entry["address"])
         out: dict[str, Any] = {}
-        for field in fields:
-            try:
-                raw = self._read_point(address, str(field.source),
-                                       str(field.get("bacnet_property", self.bacnet_property)))
-            except Exception as exc:                        # noqa: BLE001 - one dead point, not a dead device
-                log.warning("%s: %s %s unreadable: %s", self.key, entry["id"], field.source, exc)
-                continue
-            out[field.source] = numeric(raw)
+        async with self._network() as network:
+            for field in fields:
+                try:
+                    raw = await self._read_point(network, address, str(field.source),
+                                                 str(field.get("bacnet_property", self.bacnet_property)))
+                except Exception as exc:                    # noqa: BLE001 - one dead point, not a dead device
+                    log.warning("%s: %s %s unreadable: %s", self.key, entry["id"], field.source, exc)
+                    continue
+                out[field.source] = numeric(raw)
         return out
