@@ -37,8 +37,12 @@ Specifics that matter:
   login.
 - **History is typed.** `history.get` needs `history: 0` for floats and
   `3` for unsigned integers, and returns nothing at all — no error — for
-  the wrong type. The gate asks for floats and retries as unsigned when
-  a float query is empty, which is what the web interface does too.
+  the wrong type. The gate asks `item.get` for each item's `value_type`
+  once and queries each type on its own. It used to ask for floats and fall
+  back to unsigned only when that came back empty, which silently dropped
+  every unsigned item on a device that also had a float one -- a UPS with
+  a float temperature and an unsigned runtime counter, say. Found against a
+  real Zabbix 7.0 by verify/; no recorded payload could have shown it.
 - **Housekeeping deletes history.** A Zabbix server typically keeps 7 to
   31 days of history and longer trends. Backfill early, and expect a
   backfill to stop at the housekeeping horizon rather than at the
@@ -85,6 +89,7 @@ class ZabbixGate(Gate):
         self.cumulative = frozenset().union(*(m.cumulative for m in self.maps.values()))  # type: ignore[misc]
         self._client = None
         self._auth: str | None = None
+        self._value_types: dict[str, int] = {}
 
     def discover(self) -> list[DeviceSpec]:
         return [DeviceSpec(
@@ -135,15 +140,29 @@ class ZabbixGate(Gate):
             "sortorder": "ASC", "time_from": int(start.timestamp()) + 1,
             "time_till": int(end.timestamp()), "limit": self.limit}) or []
 
+    def _types_of(self, item_ids: list[str]) -> dict[int, list[str]]:
+        """Item ids grouped by history type, from `item.get`, asked once per
+        gate for the items it has not seen. An item the account cannot read
+        is not returned by item.get; it is logged and queried as a float."""
+        unknown = [i for i in item_ids if i not in self._value_types]
+        if unknown:
+            rows = self._call("item.get", {"itemids": unknown, "output": ["itemid", "value_type"]}) or []
+            self._value_types.update({str(r["itemid"]): int(r["value_type"]) for r in rows})
+            for item in sorted(set(unknown) - self._value_types.keys()):
+                log.warning("%s: item %s is not visible to this account; asking for it as a float", self.key, item)
+        grouped: dict[int, list[str]] = {}
+        for item in item_ids:
+            grouped.setdefault(self._value_types.get(item, 0), []).append(item)
+        return grouped
+
     # -- the contract ------------------------------------------------------
     def fetch(self, device: dict[str, Any], start: datetime, end: datetime) -> list[Sample]:
         fields = self.maps.get(str(device.get("zabbixDeviceId") or ""))
         if fields is None:
             return []
         item_ids = [str(f.source) for f in fields]
-        rows = self._history(item_ids, start, end, 0)
-        if not rows:
-            rows = self._history(item_ids, start, end, 3)      # unsigned items
+        rows = [row for kind, ids in sorted(self._types_of(item_ids).items())
+                for row in self._history(ids, start, end, kind)]
         by_item = {str(f.source): f for f in fields}
         out: list[Sample] = []
         for row in rows:

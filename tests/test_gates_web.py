@@ -185,19 +185,33 @@ def test_zabbix_maps_item_ids_and_clock_seconds(doc_of):
     rows = [{"itemid": "23451", "clock": "1789570800", "value": "21.4"},
             {"itemid": "23452", "clock": "1789570800", "value": "43"},
             {"itemid": "99999", "clock": "1789570800", "value": "7"}]     # an item of another host
-    with patch.object(gate, "_history", return_value=rows):
+    with patch.object(gate, "_types_of", return_value={0: ["23451", "23452"]}), \
+         patch.object(gate, "_history", return_value=rows):
         samples = {s.controlled_property: (s.value, s.observed_at) for s in gate.fetch(doc, START, END)}
     assert samples == {"temperature": (21.4, "2026-09-16T15:00:00Z"),
                        "relativeHumidity": (pytest.approx(0.43), "2026-09-16T15:00:00Z")}
 
 
-def test_zabbix_asks_again_as_unsigned_when_the_float_history_is_empty(doc_of):
+def test_zabbix_queries_each_history_type_its_items_have(doc_of):
+    # A float and an unsigned item on one device. The gate used to ask for
+    # floats and fall back to unsigned only when that was empty, so the
+    # unsigned item was never read. Found against Zabbix 7.0 by verify/.
     gate = _zabbix()
-    with patch.object(gate, "_call", side_effect=[[], [{"itemid": "23451", "clock": "1789570800",
-                                                       "value": "22"}]]) as call:
-        samples = gate.fetch(doc_of(gate), START, END)
-    assert [c.args[1]["history"] for c in call.call_args_list] == [0, 3]
-    assert [s.value for s in samples] == [22.0]
+    answers = {"item.get": [{"itemid": "23451", "value_type": "0"}, {"itemid": "23452", "value_type": "3"}],
+               0: [{"itemid": "23451", "clock": "1789570800", "value": "21.4"}],
+               3: [{"itemid": "23452", "clock": "1789570800", "value": "43"}]}
+
+    def call(method, params, **_):
+        return answers["item.get"] if method == "item.get" else answers[params["history"]]
+
+    with patch.object(gate, "_call", side_effect=call) as calls:
+        samples = {s.controlled_property: s.value for s in gate.fetch(doc_of(gate), START, END)}
+        gate.fetch(doc_of(gate), START, END)
+    assert samples == {"temperature": 21.4, "relativeHumidity": pytest.approx(0.43)}
+    methods = [(c.args[0], c.args[1].get("history"), c.args[1].get("itemids")) for c in calls.call_args_list]
+    assert methods[:3] == [("item.get", None, ["23451", "23452"]),
+                           ("history.get", 0, ["23451"]), ("history.get", 3, ["23452"])]
+    assert [m[0] for m in methods].count("item.get") == 1, "the types are asked once per gate"
 
 
 def test_zabbix_sends_a_token_as_a_header_and_a_password_as_a_session(doc_of):

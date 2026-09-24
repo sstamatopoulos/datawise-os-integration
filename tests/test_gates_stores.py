@@ -223,6 +223,16 @@ def test_ngsi_ld_discovers_by_type_when_no_devices_are_listed():
     assert specs[0].properties == {"co2": "59"}
 
 
+def test_ngsi_ld_reads_history_from_a_separate_temporal_service(doc_of):
+    # FIWARE's stack: Orion-LD serves /entities and has no /temporal; Mintaka
+    # serves /temporal and has no /entities. Verified against both in verify/.
+    gate = _ngsi_ld(url="http://orion-ld:1026", temporal_url="http://mintaka:8080/")
+    with patch.object(gate.client, "get_json", return_value={}) as get:
+        gate.fetch(doc_of(gate), START, END)
+    assert get.call_args.args[0].startswith("http://mintaka:8080/ngsi-ld/v1/temporal/entities/")
+    assert _ngsi_ld().temporal_url == "https://broker.city.example.org", "one address by default (Scorpio, Stellio)"
+
+
 def test_ngsi_ld_needs_devices_or_a_type():
     with pytest.raises(ValueError, match="options.devices or options.entity_type"):
         NgsiLdGate(GateConfig(key="c", type="ngsi_ld", options={"url": "https://b"}))

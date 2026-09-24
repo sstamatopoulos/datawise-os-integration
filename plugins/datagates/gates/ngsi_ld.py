@@ -42,6 +42,11 @@ Interoperability notes, all of them learned against real brokers:
   If the mirror comes back empty, the attribute is stored expanded on
   the other side: send the right `context:` here, which is exactly the
   trap this platform avoids for its own entities (see core.settings).
+- **Orion-LD has no temporal API of its own.** It writes changes to
+  TimescaleDB (`-troe`) and Mintaka serves `/temporal` from there, so on
+  FIWARE's stack `url` (entities, for `entity_type` discovery) and
+  `temporal_url` (history) are two services. Scorpio and Stellio answer both
+  on one address. Verified against Orion-LD 1.5 + Mintaka 0.7 in verify/.
 - **Page size is capped at 1000** on most brokers; the gate pages by
   `lastN` over the window rather than assuming everything fits.
 """
@@ -70,6 +75,10 @@ class NgsiLdGate(Gate):
     def __init__(self, config):
         super().__init__(config)
         self.url = str(self.required("url")).rstrip("/")
+        # Orion-LD serves no temporal API itself; with FIWARE's own stack the
+        # history comes from Mintaka, a different service. Scorpio and Stellio
+        # serve both on one address, hence the default.
+        self.temporal_url = str(self.option("temporal_url") or self.url).rstrip("/")
         self.tenant = str(self.option("tenant", ""))
         self.context = str(self.option("context",
                                        "https://uri.etsi.org/ngsi-ld/v1/ngsi-ld-core-context.jsonld"))
@@ -127,7 +136,7 @@ class NgsiLdGate(Gate):
     # -- upstream ----------------------------------------------------------
     def _temporal(self, entity_id: str, attributes: list[str], start: datetime, end: datetime) -> dict[str, Any]:
         return self.client.get_json(
-            f"{self.url}/ngsi-ld/v1/temporal/entities/{entity_id}",
+            f"{self.temporal_url}/ngsi-ld/v1/temporal/entities/{entity_id}",
             params={"timerel": "between", "timeAt": iso_z(start), "endTimeAt": iso_z(end),
                     "attrs": ",".join(attributes), "lastN": self.last_n}) or {}
 
