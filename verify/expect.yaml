@@ -1,0 +1,166 @@
+# What each harness gate must return, keyed by gate key, then device name,
+# then controlledProperty. The values are the ones the upstreams in
+# verify/compose.yml are seeded with (see each simulator's docstring), after
+# the gate's scale, offset and decoding.
+#
+# Per property, any of:
+#   value: 21.5              exactly one sample, with this value (polling gates)
+#   count: [23, 25]          this many samples, inclusive
+#   min: / max:              bounds on every sample
+#   formula: "..."           every sample's value, from its time: `epoch` is
+#                            the sample's Unix time in seconds
+#   absent: true             the property must NOT come back (a sentinel)
+#
+# Per gate:
+#   window_hours: 24         for a windowed gate, fetch (now - N h, now]
+#   covers: "..."            what passing this proves, printed in the report
+
+v_modbus:
+  covers: "Modbus/TCP: unit ids, a 40001 base, int16 sign, uint32 low-word-first, float32, bits, input registers, coils"
+  devices:
+    modbus unit 1:
+      temperature:       {value: 21.5}
+      returnTemperature: {value: -5.0}
+      energy:            {value: 123456}
+      voltage:           {value: 230.5}
+      alarmState:        {value: 1}
+      pumpState:         {value: 0}
+    modbus unit 2:
+      power:     {value: 12.34}
+      occupancy: {value: 1}
+
+v_snmp_v2c:
+  covers: "SNMP v2c against net-snmp: INTEGER with scale, a Counter32 above 2^31"
+  devices:
+    snmp v2c ups:
+      batteryLevel: {value: 0.87}
+      power:        {value: 1.45}
+      voltage:      {value: 230.1}
+      energy:       {value: 4000000}
+
+v_snmp_v3:
+  covers: "SNMPv3 authPriv (SHA + AES) against net-snmp"
+  devices:
+    snmp v3 ups:
+      batteryLevel: {value: 0.87}
+
+v_opcua:
+  covers: "OPC UA present values: numeric and string node ids, Float, Double, Boolean"
+  devices:
+    opcua present values:
+      temperature: {value: 7.25}
+      power:       {value: 42.0}
+      pumpState:   {value: 1}
+
+v_opcua_user:
+  covers: "OPC UA username/password login"
+  devices:
+    opcua with a username:
+      power: {value: 42.0}
+
+v_opcua_history:
+  covers: "OPC UA HistoryRead: a window of a historian, with the server's own timestamps"
+  window_hours: 24
+  devices:
+    opcua historian:
+      returnTemperature:
+        count: [23, 25]           # 23 or 24 hourly values, plus the one recorded when historizing began
+        formula: "10.0 + 0.5 * ((epoch // 3600) % 20)"
+
+v_s7:
+  covers: "S7 ISO-on-TCP: DB REAL, DB DINT, DB BOOL bit, merker REAL"
+  devices:
+    s7 plc:
+      temperature:       {value: 55.5}
+      returnTemperature: {value: 42.25}
+      energy:            {value: 987654}
+      pumpState:         {value: 1}
+      flow:              {value: 3.5}
+
+v_bacnet:
+  covers: "BACnet/IP ReadProperty: analog input and value, a binary input as text, a sentinel dropped"
+  devices:
+    bacnet device 1001:
+      temperature:         {value: 21.5}
+      temperatureSetpoint: {value: 22.0}
+      occupancy:           {value: 1}
+      co2:                 {absent: true}
+
+# ── messaging ────────────────────────────────────────────────────────
+# `prime` fetches once and discards the result, which creates the broker
+# sessions; `publish` then sends while the gate is disconnected; the checked
+# fetch must receive all of it. That is the gate's whole premise: the broker
+# queues for a persistent session between scheduled runs.
+v_mqtt:
+  covers: "MQTT with a login: persistent sessions queue while the gate is away, the payload's own time, a wildcard, bare-value payloads"
+  prime: true
+  publish:
+    - {topic: verify/room120/up, payload: {time: "2026-09-01T10:00:00Z", object: {co2: 612, temperature: 21.5}}}
+    - {topic: verify/room120/up, payload: {time: "2026-09-01T10:10:00Z", object: {co2: 640, temperature: 21.7}}}
+    - {topic: verify/room120/up, payload: {time: "2026-09-01T10:20:00Z", object: {co2: 655}}}
+    - {topic: verify/meter/m1/power, payload: "12.5"}
+    - {topic: verify/meter/m1/power, payload: "13"}
+  devices:
+    mqtt room 120:
+      co2:         {values: [612, 640, 655], times: ["2026-09-01T10:00:00Z", "2026-09-01T10:10:00Z", "2026-09-01T10:20:00Z"]}
+      temperature: {values: [21.5, 21.7]}
+    mqtt meter m1:
+      power: {values: [12.5, 13.0]}
+
+# ── databases ────────────────────────────────────────────────────────
+# Series from verify/sim/seed.py and verify/seed/*.sql: hourly for 48 hours,
+#   temperature(t) = 20 + 0.5 * ((t // 3600) % 10),  energy(t) = 0.25 * (t // 3600)
+v_sql_postgres:
+  covers: "SQL long layout on PostgreSQL: bind parameters, two tags per device, naive local timestamps in Europe/Riga"
+  window_hours: 24
+  devices:
+    sql postgres AHU1:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+      energy:      {count: [23, 24], formula: "0.25 * (epoch // 3600)"}
+
+v_sql_mariadb:
+  covers: "SQL wide layout on MariaDB through PyMySQL, naive UTC timestamps"
+  window_hours: 24
+  devices:
+    sql mariadb meter 5432:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+      energy:      {count: [23, 24], formula: "0.25 * (epoch // 3600)"}
+
+v_influx1:
+  covers: "InfluxDB 1.8 InfluxQL with a login: a tag filter, epoch=ms, the half-open window"
+  window_hours: 24
+  devices:
+    influx 1.8 ahu1:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+      energy:      {count: [23, 24], formula: "0.25 * (epoch // 3600)"}
+
+v_influx2:
+  covers: "InfluxDB 2 Flux with a token: annotated CSV, two fields, a tag filter"
+  window_hours: 24
+  devices:
+    influx 2 ahu1:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+      energy:      {count: [23, 24], formula: "0.25 * (epoch // 3600)"}
+
+v_prometheus:
+  covers: "Prometheus query_range: a label-filtered gauge, a counter, {device_id} substitution"
+  window_hours: 0.1
+  devices:
+    prometheus rack A:
+      temperature: {count: [2, 100], min: 21.5, max: 21.5}
+      energy:      {count: [2, 100], min: 1000, increasing: true}
+
+# ── FIWARE NGSI-v2 ───────────────────────────────────────────────────
+v_ngsi_v2_current:
+  covers: "Orion v2 current values, with Fiware-Service and Fiware-ServicePath"
+  devices:
+    ngsi-v2 current Room 120:
+      temperature: {value: 22.5}
+      co2:         {value: 612}
+
+v_ngsi_v2_sth:
+  covers: "STH-Comet raw history of an Orion v2 entity (recvTime stamps)"
+  window_hours: 1
+  devices:
+    ngsi-v2 sth Room 120:
+      temperature: {values: [21.0, 21.5, 22.0, 22.5]}

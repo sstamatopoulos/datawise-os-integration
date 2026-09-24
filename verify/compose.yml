@@ -1,0 +1,200 @@
+# The verification harness: real upstream software, seeded with known values,
+# and a runner that points the gates at it. See verify/README.md.
+#
+#   docker compose -f verify/compose.yml up -d --build --wait
+#   docker compose -f verify/compose.yml run --rm runner
+#   docker compose -f verify/compose.yml down -v
+#
+# Separate from the platform's docker-compose.yml on purpose: none of this is
+# part of a deployment, and none of it needs Orion-LD or InfluxDB to run.
+
+name: datagates-verify
+
+x-sim: &sim
+  build: ./sim
+  image: datagates-verify-sim:local
+  restart: "no"
+  init: true          # python as PID 1 ignores SIGTERM; without this, `down` waits 10 s per simulator
+
+networks:
+  verify:
+    ipam:
+      # Dynamic addresses from the upper half only, so the fixed ones below
+      # (.5 the runner, .20 the BACnet device) are never handed out first.
+      config: [{subnet: 172.30.0.0/24, ip_range: 172.30.0.128/25}]
+
+services:
+  # ── the runner: the platform's own image, drivers and constraints ──
+  runner:
+    build: ..
+    image: datagates-airflow:local
+    profiles: [runner]
+    # A database driver is the deployment's choice, not the image's
+    # (requirements-gates.txt lists them commented out). Postgres needs none:
+    # the image has psycopg2 for Airflow's own metadata database. MariaDB
+    # needs PyMySQL, installed here.
+    entrypoint: ["sh", "-c", "pip install --user -q --disable-pip-version-check PyMySQL && exec python /opt/verify/run.py \"$$@\"", "run"]
+    user: airflow
+    depends_on:
+      seed: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      mariadb: {condition: service_healthy}
+    environment:
+      PYTHONPATH: /opt/airflow/plugins
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ../plugins:/opt/airflow/plugins:ro
+      - .:/opt/verify
+    networks:
+      verify: {ipv4_address: 172.30.0.5}     # the BACnet gate binds to it
+
+  # ── field protocols ────────────────────────────────────────────────
+  sim-modbus:
+    <<: *sim
+    command: ["python", "modbus_server.py"]
+    networks: [verify]
+
+  sim-opcua:
+    <<: *sim
+    command: ["python", "opcua_server.py"]
+    networks: [verify]
+
+  sim-s7:
+    <<: *sim
+    command: ["python", "s7_server.py"]
+    networks: [verify]
+
+  sim-bacnet:
+    <<: *sim
+    command: ["python", "bacnet_device.py", "172.30.0.20/24"]
+    networks:
+      verify: {ipv4_address: 172.30.0.20}
+
+  snmpd:
+    build: ./snmpd
+    image: datagates-verify-snmpd:local
+    networks: [verify]
+
+  # ── messaging ──────────────────────────────────────────────────────
+  mosquitto:
+    image: eclipse-mosquitto:2
+    # mosquitto_passwd is the only supported way to hash a password, so the
+    # file is written here rather than committed.
+    command:
+      - sh
+      - -c
+      - >-
+        rm -f /mosquitto/data/passwd && mosquitto_passwd -b -c /mosquitto/data/passwd verify verify-password &&
+        chown mosquitto:mosquitto /mosquitto/data/passwd && chmod 0700 /mosquitto/data/passwd &&
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    networks: [verify]
+
+  # ── databases and time-series stores ───────────────────────────────
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: historian
+      POSTGRES_PASSWORD: verify-admin
+    volumes:
+      - ./seed/postgres.sql:/docker-entrypoint-initdb.d/10-history.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "historian"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  mariadb:
+    image: mariadb:11
+    environment:
+      MARIADB_DATABASE: verify
+      MARIADB_ROOT_PASSWORD: verify-admin
+    volumes:
+      - ./seed/mariadb.sql:/docker-entrypoint-initdb.d/10-heat.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  influxdb1:
+    image: influxdb:1.8
+    environment:
+      INFLUXDB_DB: building
+      INFLUXDB_HTTP_AUTH_ENABLED: "true"
+      INFLUXDB_ADMIN_USER: admin
+      INFLUXDB_ADMIN_PASSWORD: verify-admin
+      INFLUXDB_USER: verify
+      INFLUXDB_USER_PASSWORD: verify-password
+    networks: [verify]
+
+  influxdb2:
+    image: influxdb:2.7
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: verify
+      DOCKER_INFLUXDB_INIT_PASSWORD: verify-password
+      DOCKER_INFLUXDB_INIT_ORG: verify
+      DOCKER_INFLUXDB_INIT_BUCKET: legacy
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: verify-token-000000000000
+    networks: [verify]
+
+  sim-exporter:
+    <<: *sim
+    command: ["python", "exporter.py"]
+    networks: [verify]
+
+  prometheus:
+    image: prom/prometheus:v3.0.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks: [verify]
+
+  # ── FIWARE NGSI-v2: Orion and STH-Comet ────────────────────────────
+  mongo-v2:
+    # 4.4, not newer: STH-Comet 2.10 bundles a MongoDB driver that cannot
+    # write to MongoDB 6 (every notification times out, every read is a
+    # MongoError). Orion 4 is happy with either.
+    image: mongo:4.4
+    healthcheck:
+      test: ["CMD", "mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  orion-v2:
+    image: fiware/orion:4.0.0
+    command: ["-dbURI", "mongodb://mongo-v2:27017", "-logLevel", "WARN"]
+    depends_on:
+      mongo-v2: {condition: service_healthy}
+    networks: [verify]
+
+  # STH-Comet takes only `attrsFormat: legacy` notifications (a normalized
+  # one hangs until the sender gives up), and Orion 4 refuses to send legacy.
+  # A site with STH-Comet is therefore a site on Orion 3.x, and so is this.
+  orion-v3:
+    image: fiware/orion:3.12.0
+    command: ["-dbhost", "mongo-v2", "-db", "orion3", "-logLevel", "WARN"]
+    depends_on:
+      mongo-v2: {condition: service_healthy}
+    networks: [verify]
+
+  sth-comet:
+    image: fiware/sth-comet:2.10.0
+    environment:
+      STH_HOST: 0.0.0.0
+      DB_URI: mongo-v2:27017
+      LOGOPS_LEVEL: WARN
+    # It exits, rather than retries, when MongoDB is not up yet.
+    depends_on:
+      mongo-v2: {condition: service_healthy}
+    restart: on-failure
+    networks: [verify]
+
+  # ── one-shot: load the known series into the stores above ──────────
+  seed:
+    <<: *sim
+    command: ["python", "seed.py", "influx1", "influx2", "orion_v2"]
+    depends_on: [influxdb1, influxdb2, orion-v2, orion-v3, sth-comet]
+    networks: [verify]
