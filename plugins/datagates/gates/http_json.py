@@ -38,18 +38,34 @@ Paging, for the many legacy APIs that cap a response at N rows:
 
 Paging stops at the first empty page, at a short page, or at max_pages,
 whichever comes first.
+
+Battery, signal and firmware usually come from a different call than the
+readings. `status:` names it, and what it returns lands as attributes of the
+Device entity on every run rather than as series (see core.statusmap):
+
+        status:
+          url: "https://api.example.org/device/{device_id}/info"
+          path: "data"                     # dotted path to the object, "" = the body
+          fields:
+            battery: {attribute: batteryLevel, scale: 0.01}
+            rssi:    {attribute: rssi}
+            fw:      {attribute: firmwareVersion, type: text}
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any
 
 from datagates.core.fieldmap import FieldMap
 from datagates.core.httpclient import client_for, query_auth
+from datagates.core.statusmap import StatusMap
 from datagates.core.timeparse import iso_z, parse_stamp
 from datagates.gates.base import DeviceSpec, Gate, Sample
 
 RESERVED = {"id", "name", "ref_building", "category"}
+
+log = logging.getLogger(__name__)
 
 
 def dig(obj: Any, path: str) -> Any:
@@ -94,6 +110,12 @@ class HttpJsonGate(Gate):
         self.entries = self.devices_option()
         self._extra_keys = sorted({k for d in self.entries for k in d} - RESERVED)
         self.device_attrs = ("httpDeviceId", *self._extra_keys)   # type: ignore[misc]
+        status = dict(self.option("status") or {})
+        self.status_url = str(status.get("url") or "")
+        self.status_path = str(status.get("path") or "")
+        self.status_map = StatusMap(status.get("fields"), gate_key=self.key, taken=self.device_attrs)
+        if self.status_map and not self.status_url:
+            raise ValueError(f"{self.key}: status.url is required when status.fields is given")
         self._client = None
 
     # -- registration ------------------------------------------------------
@@ -170,6 +192,34 @@ class HttpJsonGate(Gate):
                     continue
                 flat = {f.source: dig(row, f.source) for f in self.fields}
                 out.extend(self.fields.samples(device["urn"], flat, iso_z(dt)))
+        return out
+
+    def status(self, devices: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """The `status:` endpoint of each device, as Device attributes.
+
+        Many device APIs have a "latest" or "info" call beside the history
+        one, carrying battery, signal and firmware; this reads it once per run.
+        A list answer is read at its last element (the newest, in every API
+        met so far). A device whose status call fails keeps its old
+        attributes: a status refresh must never fail a run."""
+        if not self.status_map:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for device in devices:
+            ctx = {"device_id": device.get("httpDeviceId"), **{k: device.get(k) for k in self._extra_keys}}
+            try:
+                body = self.client.get_json(self.status_url.format(**ctx), params=query_auth(self.options))
+            except Exception as exc:                        # noqa: BLE001 - reported, not raised
+                log.warning("%s: status of %s unreadable: %s", self.key, device.get("httpDeviceId"), exc)
+                continue
+            root = dig(body, self.status_path) if self.status_path else body
+            if isinstance(root, list):
+                root = root[-1] if root else None
+            if not isinstance(root, dict):
+                continue
+            attrs = self.status_map.values({source: dig(root, source) for source in self.status_map})
+            if attrs:
+                out[device["urn"]] = attrs
         return out
 
     @classmethod

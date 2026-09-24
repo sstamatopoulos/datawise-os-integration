@@ -116,6 +116,21 @@ def test_http_json_records_layout_with_nested_path():
     assert [(x.controlled_property, x.value, x.observed_at) for x in s] == [("co2", 500.0, "2026-09-16T15:00:00Z")]
 
 
+def test_http_json_status_reads_the_info_call_into_device_attributes():
+    g = _http("columns", status={"url": "https://x/device/{device_id}/info", "path": "data",
+                                 "fields": {"battery": {"attribute": "batteryLevel", "scale": 0.01},
+                                            "fw": {"attribute": "firmwareVersion", "type": "text"}}})
+    doc = device_doc(device_entity(g.discover()[0], g), g)
+    with patch.object(g.client, "get_json", return_value={"data": [{"battery": 12}, {"battery": 87, "fw": 2.0}]}) as get:
+        assert g.status([doc]) == {doc["urn"]: {"batteryLevel": 0.87, "firmwareVersion": "2.0"}}
+    assert get.call_args.args[0] == "https://x/device/25667/info", "placeholders work in the status url"
+
+
+def test_http_json_status_needs_its_own_url():
+    with pytest.raises(ValueError, match="status.url is required"):
+        _http("columns", status={"fields": {"battery": "batteryLevel"}})
+
+
 # ── thingsboard ─────────────────────────────────────────────────────
 
 def test_thingsboard_keys_and_cumulative():

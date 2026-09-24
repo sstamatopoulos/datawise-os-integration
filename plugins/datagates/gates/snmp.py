@@ -31,7 +31,15 @@ For SNMPv3 replace `community` with
         privacy: {protocol: AES, key: ${SNMP_PRIV_KEY}}
 
 The field key is a numeric OID, dotted, with its instance suffix (`.0`
-for a scalar). Symbolic names are deliberately not supported: they need
+for a scalar).
+
+What describes the device rather than measures something goes in `status:`,
+and lands as attributes of the Device entity on every run (see
+core.statusmap):
+
+        status:
+          "1.3.6.1.2.1.1.3.0":      {attribute: upTimeSeconds, scale: 0.01}   # sysUpTime, in ticks
+          "1.3.6.1.2.1.33.1.1.4.0": {attribute: firmwareVersion, type: text} Symbolic names are deliberately not supported: they need
 the vendor's MIB files on the worker, and a MIB that is present in
 testing and missing in production fails in a way that looks like a
 network problem.
@@ -64,6 +72,7 @@ import logging
 from typing import Any
 
 from datagates.core.fieldmap import FieldMap
+from datagates.core.statusmap import StatusMap
 from datagates.gates.polling import PollingGate
 
 log = logging.getLogger(__name__)
@@ -107,6 +116,12 @@ class SnmpGate(PollingGate):
         for entry in self.specs.values():
             if not entry.get("host"):
                 raise ValueError(f"{self.key}: device {entry['id']} needs a host")
+        # Device attributes rather than series: battery charge, uptime, the
+        # agent's firmware. A device entry's own `status:` adds to the gate's.
+        shared = self.option("status") or {}
+        self.status_maps = {device_id: StatusMap({**shared, **(entry.get("status") or {})}, gate_key=self.key,
+                                                 taken=self.device_attrs)
+                            for device_id, entry in self.specs.items()}
 
     def device_attributes(self, entry: dict[str, Any]) -> dict[str, Any]:
         return {"snmpHost": f"{entry['host']}:{entry.get('port', 161)}"}
@@ -145,6 +160,26 @@ class SnmpGate(PollingGate):
             raise ConnectionError(f"{self.key}: {entry['host']}: {error_indication or error_status.prettyPrint()}")
         return {str(name): value for name, value in var_binds
                 if type(value).__name__ not in ("NoSuchObject", "NoSuchInstance", "EndOfMibView")}
+
+    def status(self, devices: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """The `status:` OIDs of each device, as Device attributes. One GET per
+        device; an agent that does not answer costs that device its status and
+        nothing else, because a status refresh must never fail a run."""
+        out: dict[str, dict[str, Any]] = {}
+        for device in devices:
+            device_id = str(device.get("pollDeviceId") or "")
+            entry, status_map = self.specs.get(device_id), self.status_maps.get(device_id)
+            if entry is None or not status_map:
+                continue
+            try:
+                answered = self._get(entry, list(status_map))
+            except Exception as exc:                        # noqa: BLE001 - reported, not raised
+                log.warning("%s: status of %s unreadable: %s", self.key, entry["id"], exc)
+                continue
+            attrs = status_map.values({oid: answered.get(oid, answered.get(f".{oid}")) for oid in status_map})
+            if attrs:
+                out[device["urn"]] = attrs
+        return out
 
     def read(self, device: dict[str, Any], entry: dict[str, Any], fields: FieldMap) -> dict[str, Any]:
         oids = [str(f.source) for f in fields]

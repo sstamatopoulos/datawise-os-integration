@@ -15,6 +15,7 @@ from datagates.core.binary import decode, decode_bits, decode_registers, registe
 from datagates.core.cadence import describe, expected_interval
 from datagates.core.fieldmap import FieldMap, to_float
 from datagates.core.httpclient import HttpClient, auth_from_options, query_auth
+from datagates.core.statusmap import StatusMap
 from datagates.core.timeparse import iso_z, parse_stamp, zone_of
 from datagates.core.xmlrows import parse_xml, pick, row_of, select, self_and_attributes
 
@@ -271,3 +272,23 @@ def test_a_gates_devices_are_found_whatever_entity_type_they_use():
 
         registry.get_all_devices(q='dataGate=="x"', entity_type="MarketPriceFeed")
         assert get.call_args.kwargs["params"]["type"] == "MarketPriceFeed", "narrowing stays possible"
+
+
+# ── status map ──────────────────────────────────────────────────────
+
+def test_status_map_scales_numbers_and_keeps_text():
+    status = StatusMap({"1.3.6.1.2.1.1.3.0": {"attribute": "upTimeSeconds", "scale": 0.01},
+                        "rssi": "rssi",
+                        "fw": {"attribute": "firmwareVersion", "type": "text"},
+                        "model": "model"})
+    assert status.values({"1.3.6.1.2.1.1.3.0": 123456, "rssi": "-71", "fw": 3.1, "model": "UPS 3000"}) == {
+        "upTimeSeconds": pytest.approx(1234.56), "rssi": -71.0, "firmwareVersion": "3.1", "model": "UPS 3000"}
+    assert status.values({"rssi": None, "fw": ""}) == {}, "absent and empty values are left out"
+
+
+@pytest.mark.parametrize("name", ["location", "controlledProperty", "lastIngestedAt", "pollDeviceId"])
+def test_status_map_refuses_the_platforms_own_attributes(name):
+    # A battery percentage in `location`, or a status run overwriting
+    # controlledProperty, is what this prevents.
+    with pytest.raises(ValueError, match=f"{name!r} is written by the platform"):
+        StatusMap({"x": name}, gate_key="ups", taken=("pollDeviceId",))

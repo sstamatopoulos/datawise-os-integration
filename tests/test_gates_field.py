@@ -308,6 +308,24 @@ def test_snmp_v3_refuses_an_unknown_protocol_instead_of_dropping_authentication(
                  privacy={"protocol": "AES256", "key": "p" * 8})
 
 
+def test_snmp_status_lands_on_the_device_and_a_dead_agent_costs_only_its_status(doc_of, caplog):
+    gate = _snmp(status={"1.3.6.1.2.1.1.3.0": {"attribute": "upTimeSeconds", "scale": 0.01}})
+    doc = doc_of(gate)
+    with patch.object(gate, "_get", return_value={"1.3.6.1.2.1.1.3.0": 4200}) as get:
+        assert gate.status([doc]) == {doc["urn"]: {"upTimeSeconds": pytest.approx(42.0)}}
+    assert get.call_args.args[1] == ["1.3.6.1.2.1.1.3.0"]
+    with patch.object(gate, "_get", side_effect=ConnectionError("timeout")):
+        assert gate.status([doc]) == {}
+    assert "status of ups-main unreadable" in caplog.text
+
+
+def test_snmp_without_a_status_block_asks_the_agent_nothing(doc_of):
+    gate = _snmp()
+    with patch.object(gate, "_get") as get:
+        assert gate.status([doc_of(gate)]) == {}
+    get.assert_not_called()
+
+
 def test_snmp_reports_an_oid_the_agent_ignored(doc_of, caplog):
     gate = _snmp()
     doc = doc_of(gate)
