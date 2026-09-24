@@ -16,6 +16,9 @@ x-sim: &sim
   restart: "no"
   init: true          # python as PID 1 ignores SIGTERM; without this, `down` waits 10 s per simulator
 
+volumes:
+  drop:              # what the seed writes for the file gates (Excel workbooks)
+
 networks:
   verify:
     ipam:
@@ -45,6 +48,7 @@ services:
     volumes:
       - ../plugins:/opt/airflow/plugins:ro
       - .:/opt/verify
+      - drop:/opt/verify-drop:ro
     networks:
       verify: {ipv4_address: 172.30.0.5}     # the BACnet gate binds to it
 
@@ -195,6 +199,160 @@ services:
   # ── one-shot: load the known series into the stores above ──────────
   seed:
     <<: *sim
-    command: ["python", "seed.py", "influx1", "influx2", "orion_v2"]
+    command: ["python", "seed.py", "influx1", "influx2", "orion_v2", "excel"]
     depends_on: [influxdb1, influxdb2, orion-v2, orion-v3, sth-comet]
+    volumes:
+      - drop:/drop
+    networks: [verify]
+
+  # ── files: an SFTP and an FTP server holding a partner's exports ───
+  sftp:
+    image: atmoz/sftp:alpine
+    command: ["verify:verify-password:1001"]
+    volumes:
+      - ./seed/remote:/home/verify/exports:ro
+    networks: [verify]
+
+  ftp:
+    # vsftpd, the FTP server most of those partner boxes actually run.
+    image: delfer/alpine-ftp-server:latest
+    environment:
+      USERS: "verify|verify-password|/home/verify"
+    # In the foreground. The image's own start forks vsftpd into the
+    # background and watches the newest vsftpd pid, which is sometimes a
+    # short-lived child: then it decides vsftpd died and stops the container.
+    # Given a command, the image creates the users and runs it instead.
+    # Options after the config file override it; pasv_address is the address
+    # passive mode tells clients to connect to.
+    command: ["vsftpd", "/etc/vsftpd/vsftpd.conf", "-obackground=NO", "-opasv_address=172.30.0.30",
+              "-opasv_min_port=21000", "-opasv_max_port=21010"]
+    volumes:
+      - ./seed/remote:/home/verify/exports:ro
+    networks:
+      verify: {ipv4_address: 172.30.0.30}
+
+  # ── web services behind the logins a legacy service would demand ───
+  web:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/htpasswd:/etc/nginx/htpasswd:ro
+      - ./seed/http:/srv:ro
+    networks: [verify]
+
+  # ════════════════════════════════════════════════════════════════════
+  # The `heavy` profile: platforms, each a few containers and a minute or
+  # two to start. `docker compose -f verify/compose.yml --profile heavy ...`
+  # and then `run --rm runner --heavy`.
+  # ════════════════════════════════════════════════════════════════════
+
+  # ── ThingsBoard (embedded PostgreSQL, demo tenant) ─────────────────
+  thingsboard:
+    image: thingsboard/tb-postgres:4.0.1
+    profiles: [heavy]
+    environment:
+      TB_QUEUE_TYPE: in-memory
+    networks: [verify]
+
+  # ── Zabbix 7.0 (server, web API, PostgreSQL) ───────────────────────
+  zabbix-db:
+    image: postgres:16
+    profiles: [heavy]
+    environment: {POSTGRES_USER: zabbix, POSTGRES_PASSWORD: zabbix, POSTGRES_DB: zabbix}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "zabbix"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0-latest
+    profiles: [heavy]
+    environment: {DB_SERVER_HOST: zabbix-db, POSTGRES_USER: zabbix, POSTGRES_PASSWORD: zabbix, POSTGRES_DB: zabbix}
+    depends_on:
+      zabbix-db: {condition: service_healthy}
+    networks: [verify]
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0-latest
+    profiles: [heavy]
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+      PHP_TZ: UTC
+    depends_on: [zabbix-server]
+    networks: [verify]
+
+  # ── NGSI-LD with a temporal API: Orion-LD + TRoE + Mintaka ─────────
+  # Orion-LD alone has no /temporal endpoint. It writes every change to
+  # TimescaleDB ("TRoE"), and Mintaka serves the temporal API from there --
+  # which is what a FIWARE site that answers temporal queries runs.
+  mongo-ld:
+    image: mongo:4.4
+    profiles: [heavy]
+    networks: [verify]
+
+  timescale:
+    image: timescale/timescaledb-ha:pg14-latest
+    profiles: [heavy]
+    environment: {POSTGRES_PASSWORD: verify-admin}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  orion-ld:
+    image: fiware/orion-ld:1.5.1
+    profiles: [heavy]
+    command: ["-dbhost", "mongo-ld", "-troe", "-troeHost", "timescale", "-troeUser", "postgres",
+              "-troePwd", "verify-admin", "-logLevel", "WARN"]
+    depends_on:
+      mongo-ld: {condition: service_started}
+      timescale: {condition: service_healthy}
+    networks: [verify]
+
+  mintaka:
+    image: fiware/mintaka:0.7.0
+    profiles: [heavy]
+    environment:
+      DATASOURCES_DEFAULT_HOST: timescale
+      DATASOURCES_DEFAULT_USERNAME: postgres
+      DATASOURCES_DEFAULT_PASSWORD: verify-admin
+      DATASOURCES_DEFAULT_DATABASE: orion
+      BASEPATH: /ngsi-ld/v1
+    depends_on: [orion-ld]
+    restart: on-failure            # it exits if Orion-LD has not created its database yet
+    networks: [verify]
+
+  # ── NGSI-v2 history the other way: QuantumLeap on CrateDB ──────────
+  crate:
+    image: crate:5.8
+    profiles: [heavy]
+    # single-node skips the production bootstrap checks (vm.max_map_count),
+    # which a developer's Docker host usually fails.
+    command: ["crate", "-Cdiscovery.type=single-node"]
+    environment: {CRATE_HEAP_SIZE: 512m}
+    networks: [verify]
+
+  quantumleap:
+    image: orchestracities/quantumleap:1.0.0
+    profiles: [heavy]
+    environment: {CRATE_HOST: crate, LOGLEVEL: WARNING}
+    depends_on: [crate]
+    networks: [verify]
+
+  # ── one-shot: load the platforms above, and write the ids they minted ─
+  seed-heavy:
+    <<: *sim
+    profiles: [heavy]
+    command: ["python", "seed.py", "thingsboard", "zabbix", "ngsi_ld", "quantumleap"]
+    # Started, not healthy: the seeder waits for each platform's own API,
+    # which is the only readiness signal that means anything here.
+    depends_on: [thingsboard, zabbix-web, orion-ld, mintaka, quantumleap]
+    volumes:
+      - drop:/drop
     networks: [verify]

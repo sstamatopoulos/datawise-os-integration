@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <m:GetMeterReadingsResponse xmlns:m="urn:billing:readings">
+      <m:MeterReading time="2026-01-10T00:00:00Z"><m:Value>401.5</m:Value></m:MeterReading>
+      <m:MeterReading time="2026-01-10T01:00:00Z"><m:Value>402.25</m:Value></m:MeterReading>
+    </m:GetMeterReadingsResponse>
+  </soap:Body>
+</soap:Envelope>

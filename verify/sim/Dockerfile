@@ -11,7 +11,8 @@ RUN pip install --no-cache-dir \
       "pymodbus==3.8.6" \
       "asyncua==1.1.5" \
       "python-snap7==3.2.0" \
-      "bacpypes3==0.0.108"
+      "bacpypes3==0.0.108" \
+      "XlsxWriter==3.2.0"
 
 COPY *.py /sim/
 WORKDIR /sim

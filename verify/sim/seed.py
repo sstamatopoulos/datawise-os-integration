@@ -135,7 +135,216 @@ def seed_orion_v2() -> None:
     print("orion_v2: Room:120 current on Orion 4; 21.0 -> 22.5 through Orion 3 into STH-Comet")
 
 
-SEEDERS = {"influx1": seed_influx1, "influx2": seed_influx2, "orion_v2": seed_orion_v2}
+# ── Excel workbooks ─────────────────────────────────────────────────────
+
+def seed_excel() -> None:
+    """Workbooks written by XlsxWriter, not by openpyxl, which the gate reads
+    with: a reader should not only be shown to read its own library's output.
+    They land in the `drop` volume the runner mounts."""
+    import os
+    from datetime import datetime as naive
+
+    import xlsxwriter
+
+    os.makedirs("/drop/excel", exist_ok=True)
+    book = xlsxwriter.Workbook("/drop/excel/invoices_2025.xlsx")
+    sheet = book.add_worksheet("Invoices")
+    sheet.write_row(0, 0, ["Energy and water invoices, 2025/26"])        # a title above the header
+    sheet.write_row(1, 0, ["Month", "Meter", "kWh", "m3"])
+    sheet.write_row(2, 0, ["2025-11", "J0025571"])
+    # A formula with its cached result, as Excel saves it; the gate reads
+    # cached values (data_only), never formulas.
+    sheet.write_formula(2, 2, "=800+12.4", None, 812.4)
+    sheet.write_number(2, 3, 14.2)
+    sheet.write_row(3, 0, ["2025-12", None, 905.1, 15.0])               # the meter only on its first row
+    sheet.write_row(4, 0, ["2026-01", None, 870, 13.9])
+    sheet.write_row(5, 0, ["2025-11", "J0099999", 1, 1])
+    book.close()
+
+    book = xlsxwriter.Workbook("/drop/excel/daily_2026-01.xlsx")
+    book.add_worksheet("Info").write(0, 0, "exported by the energy manager")
+    sheet = book.add_worksheet("Daily")
+    dates = book.add_format({"num_format": "yyyy-mm-dd hh:mm"})
+    sheet.write_row(0, 0, ["Date", "Water m3"])
+    for row, (day, value) in enumerate([(10, 3.25), (11, 2.5)], start=1):
+        sheet.write_datetime(row, 0, naive(2026, 1, day, 0, 0), dates)  # a real date cell, not text
+        sheet.write_number(row, 1, value)
+    book.close()
+
+    # What Excel leaves behind while a workbook is open. It matches *.xlsx
+    # and is not a workbook.
+    with open("/drop/excel/~$invoices_2025.xlsx", "wb") as fh:
+        fh.write(b"\x0bsomeone\x00" * 16)
+    print("excel: two workbooks and a lock file in /drop/excel")
+
+
+# ── the heavy profile ───────────────────────────────────────────────────
+# Platforms mint their own ids (a device UUID, item ids, an API token). The
+# runner cannot know them in advance, so they are written to /drop/env,
+# which it loads before reading verify/gates.yaml.
+
+def remember(**values: str) -> None:
+    import os
+
+    path = "/drop/env"
+    known: dict[str, str] = {}
+    if os.path.exists(path):
+        for line in open(path, encoding="utf-8"):
+            key, _, value = line.rstrip("\n").partition("=")
+            if key:
+                known[key] = value
+    known.update({k: str(v) for k, v in values.items()})
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.writelines(f"{k}={v}\n" for k, v in sorted(known.items()))
+
+
+def seed_thingsboard() -> None:
+    base = "http://thingsboard:9090"
+    login = {"username": "tenant@thingsboard.org", "password": "tenant"}
+    deadline = time.monotonic() + 900                      # a first start installs its schema
+    while True:
+        try:
+            token = json.loads(request("POST", f"{base}/api/auth/login", login,
+                                       {"Content-Type": "application/json"}))["token"]
+            break
+        except Exception as exc:                            # noqa: BLE001
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"ThingsBoard did not accept a login: {exc}") from exc
+            time.sleep(5)
+    auth = {"X-Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        device = json.loads(request("GET", f"{base}/api/tenant/devices?deviceName=Verify%20meter", headers=auth))
+        fresh = False
+    except RuntimeError:
+        device = json.loads(request("POST", f"{base}/api/device", {"name": "Verify meter", "type": "default"}, auth))
+        fresh = True
+    device_id = device["id"]["id"]
+    if fresh:
+        credentials = json.loads(request("GET", f"{base}/api/device/{device_id}/credentials", headers=auth))
+        points = [{"ts": t * 1000, "values": {"Qel1__A": energy(t), "Tin": temperature(t)}} for t in hours()]
+        request("POST", f"{base}/api/v1/{credentials['credentialsId']}/telemetry", json.dumps(points),
+                {"Content-Type": "application/json"})
+    remember(TB_DEVICE_ID=device_id)
+    print(f"thingsboard: device {device_id}" + (" with 48 hours of telemetry" if fresh else " (already seeded)"))
+
+
+def seed_zabbix() -> None:
+    """Two trapper items, 48 hours of history pushed with their own clocks
+    (history.push, new in 7.0), and an API token for the gate."""
+    url = "http://zabbix-web:8080/api_jsonrpc.php"
+
+    def call(method: str, params, auth: str | None = None):
+        headers = {"Content-Type": "application/json-rpc"}
+        if auth:
+            headers["Authorization"] = f"Bearer {auth}"
+        body = json.loads(request("POST", url, {"jsonrpc": "2.0", "method": method, "params": params, "id": 1},
+                                  headers))
+        if "error" in body:
+            raise RuntimeError(f"zabbix {method}: {body['error']}")
+        return body["result"]
+
+    deadline = time.monotonic() + 600
+    while True:
+        try:
+            session = call("user.login", {"username": "Admin", "password": "zabbix"})
+            break
+        except Exception as exc:                            # noqa: BLE001
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"Zabbix did not accept a login: {exc}") from exc
+            time.sleep(5)
+
+    hosts = call("host.get", {"filter": {"host": ["verify-crac1"]}, "output": ["hostid"]}, session)
+    fresh = not hosts
+    if fresh:
+        groups = call("hostgroup.get", {"filter": {"name": ["Verify"]}}, session) or \
+            [{"groupid": call("hostgroup.create", {"name": "Verify"}, session)["groupids"][0]}]
+        hostid = call("host.create", {"host": "verify-crac1", "groups": [{"groupid": groups[0]["groupid"]}]},
+                      session)["hostids"][0]
+        call("item.create", [
+            {"hostid": hostid, "name": "Supply temperature", "key_": "verify.temp", "type": 2, "value_type": 0},
+            {"hostid": hostid, "name": "Energy register", "key_": "verify.energy", "type": 2, "value_type": 3},
+        ], session)
+    else:
+        hostid = hosts[0]["hostid"]
+    items = {i["key_"]: i["itemid"] for i in call("item.get", {"hostids": hostid, "output": ["itemid", "key_"]},
+                                                  session)}
+    if fresh:
+        # An unsigned item takes integers only: the register here counts hours.
+        values = ([{"itemid": items["verify.temp"], "clock": t, "ns": 0, "value": temperature(t)} for t in hours()] +
+                  [{"itemid": items["verify.energy"], "clock": t, "ns": 0, "value": t // 3600} for t in hours()])
+        # The server learns about new items at its next configuration-cache
+        # reload. Until then history.push answers "success" overall and drops
+        # every value with a per-item error, which is easy to miss: retry
+        # until no value is refused.
+        deadline = time.monotonic() + 180
+        while True:
+            answer = call("history.push", values, session)
+            refused = [d for d in answer.get("data", []) if d.get("error")]
+            if not refused:
+                break
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"zabbix refused the history: {refused[:2]}")
+            time.sleep(5)
+    tokens = call("token.get", {"filter": {"name": "verify-gate"}, "output": ["tokenid"]}, session)
+    tokenid = tokens[0]["tokenid"] if tokens else \
+        call("token.create", {"name": "verify-gate", "userid": "1"}, session)["tokenids"][0]
+    secret = call("token.generate", [tokenid], session)[0]["token"]
+    remember(ZABBIX_TOKEN=secret, ZABBIX_ITEM_TEMP=items["verify.temp"], ZABBIX_ITEM_ENERGY=items["verify.energy"])
+    print(f"zabbix: items {items}" + (" with 48 hours of history" if fresh else " (already seeded)"))
+
+
+def seed_ngsi_ld() -> None:
+    """One entity, then 48 hourly updates with observedAt: Orion-LD writes
+    each to TimescaleDB (TRoE) and Mintaka serves them back."""
+    base = "http://orion-ld:1026/ngsi-ld/v1"
+    wait_for(f"{base}/entities?type=AirQualityObserved", "Orion-LD", seconds=300)
+    wait_for("http://mintaka:8080/health", "Mintaka", seconds=300)
+    entity = "urn:ngsi-ld:AirQualityObserved:Station-7"
+    try:
+        request("GET", f"{base}/entities/{entity}")
+        print("ngsi_ld: already seeded")
+        return
+    except RuntimeError:
+        pass
+    ts = hours()
+    stamp = lambda t: datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    request("POST", f"{base}/entities", {
+        "id": entity, "type": "AirQualityObserved",
+        "name": {"type": "Property", "value": "Station 7"},
+        "temperature": {"type": "Property", "value": temperature(ts[0]), "observedAt": stamp(ts[0])},
+    }, {"Content-Type": "application/json"})
+    for t in ts[1:]:
+        request("POST", f"{base}/entities/{entity}/attrs", {
+            "temperature": {"type": "Property", "value": temperature(t), "observedAt": stamp(t)},
+        }, {"Content-Type": "application/json"})
+    print("ngsi_ld: Station-7 with 48 hourly temperatures through TRoE")
+
+
+def seed_quantumleap() -> None:
+    """48 notifications straight into QuantumLeap, each with its TimeInstant,
+    which QuantumLeap uses as the time index."""
+    base = "http://quantumleap:8668"
+    wait_for(f"{base}/version", "QuantumLeap", seconds=300)
+    headers = {**V2, "Content-Type": "application/json"}
+    try:
+        request("GET", f"{base}/v2/entities/Sensor:001?limit=1", headers=V2)
+        print("quantumleap: already seeded")
+        return
+    except RuntimeError:
+        pass
+    stamp = lambda t: datetime.fromtimestamp(t, UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")  # noqa: E731
+    for t in hours():
+        request("POST", f"{base}/v2/notify", {"data": [{
+            "id": "Sensor:001", "type": "AirQualityObserved",
+            "TimeInstant": {"type": "DateTime", "value": stamp(t)},
+            "temperature": {"type": "Number", "value": temperature(t)},
+        }]}, headers)
+    print("quantumleap: Sensor:001 with 48 hourly temperatures")
+
+
+SEEDERS = {"influx1": seed_influx1, "influx2": seed_influx2, "orion_v2": seed_orion_v2, "excel": seed_excel,
+           "thingsboard": seed_thingsboard, "zabbix": seed_zabbix, "ngsi_ld": seed_ngsi_ld,
+           "quantumleap": seed_quantumleap}
 
 if __name__ == "__main__":
     names = sys.argv[1:] or list(SEEDERS)

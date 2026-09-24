@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import time
 import traceback
@@ -36,7 +37,7 @@ import yaml
 
 from datagates.core.entities import device_doc, device_entity
 from datagates.core.timeparse import parse_stamp
-from datagates.gates.registry import load_config, resolve_type
+from datagates.gates.registry import _ENV, load_config, resolve_type
 
 HERE = Path(__file__).resolve().parent
 TOLERANCE = 1e-6
@@ -99,6 +100,29 @@ def check_property(prop: str, samples: list, rule: dict[str, Any]) -> list[str]:
     return problems
 
 
+def check_status(got: dict[str, dict[str, Any]], docs: list[dict[str, Any]],
+                 wanted: dict[str, dict[str, Any]]) -> list[str]:
+    """Gate.status() against `status:` in expect.yaml: per device name, per
+    attribute, a number, a text, or {min: ...} for a live value."""
+    problems = []
+    urn_of = {d["name"]: d["urn"] for d in docs}
+    for name, attrs in wanted.items():
+        have = got.get(urn_of.get(name, ""), {})
+        for attribute, rule in attrs.items():
+            value = have.get(attribute)
+            if value is None:
+                problems.append(f"{name}: status attribute {attribute} did not come back (got {sorted(have)})")
+            elif isinstance(rule, dict):
+                if "min" in rule and not (isinstance(value, int | float) and value >= float(rule["min"])):
+                    problems.append(f"{name}: status {attribute}={value!r}, expected at least {rule['min']}")
+            elif isinstance(rule, str):
+                if value != rule:
+                    problems.append(f"{name}: status {attribute}={value!r}, expected {rule!r}")
+            elif not (isinstance(value, int | float) and _close(float(value), float(rule))):
+                problems.append(f"{name}: status {attribute}={value!r}, expected {rule}")
+    return problems
+
+
 def publish(gate, messages: list[dict[str, Any]]) -> None:
     """Send MQTT messages as some other client would, while the gate is not
     connected. QoS 1, so the broker queues them for the gate's sessions."""
@@ -128,6 +152,8 @@ def run_gate(config, expectation: dict[str, Any]) -> dict[str, Any]:
         now = datetime.now(UTC)
         if gate.rolling:
             start = end = now
+        elif expectation.get("window"):
+            start, end = (parse_stamp(s) for s in expectation["window"])
         else:
             end = now
             start = end - timedelta(hours=float(expectation.get("window_hours", 24)))
@@ -154,6 +180,8 @@ def run_gate(config, expectation: dict[str, Any]) -> dict[str, Any]:
                                        check_property(prop, by_property.get(prop, []), rule or {})]
             for prop in sorted(set(by_property) - set(rules)):
                 result["problems"].append(f"{doc['name']}: {prop} came back but is not expected")
+        if expectation.get("status"):
+            result["problems"] += check_status(gate.status(docs), docs, expectation["status"])
     except Exception as exc:                                    # noqa: BLE001 - reported, not raised
         result["problems"].append(f"{type(exc).__name__}: {exc}")
         result["traceback"] = traceback.format_exc()
@@ -162,15 +190,47 @@ def run_gate(config, expectation: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def load_minted_ids(path: Path = Path("/opt/verify-drop/env")) -> None:
+    """Ids the heavy platforms minted when seeded (a ThingsBoard device, Zabbix
+    items and token), for verify/gates.yaml's ${VAR}s. Absent without them."""
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, _, value = line.partition("=")
+            if key:
+                os.environ.setdefault(key, value)
+
+
+def expand_keys(value: Any) -> Any:
+    """${VAR} in mapping *keys* as well. The platform's loader expands values
+    only, which is right for a deployment; the harness needs it for Zabbix,
+    whose field keys are item ids that exist only once the seeder made them."""
+    if isinstance(value, dict):
+        return {_ENV.sub(lambda m: os.environ.get(m.group(1), ""), str(k)): expand_keys(v)
+                for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand_keys(v) for v in value]
+    return value
+
+
 def main(argv: list[str]) -> int:
+    # default: the light gates; --heavy: only the platforms' gates (their
+    # profile is up, the light upstreams may not be); --all: both.
+    heavy, everything = "--heavy" in argv, "--all" in argv
+    argv = [a for a in argv if a not in ("--heavy", "--all")]
+    load_minted_ids()
     expect = yaml.safe_load((HERE / "expect.yaml").read_text(encoding="utf-8")) or {}
     configs = [c for c in load_config(HERE / "gates.yaml") if c.enabled]
+    for config in configs:
+        config.options = expand_keys(config.options)
     if argv:
         unknown = set(argv) - {c.key for c in configs}
         if unknown:
             print(f"no such harness gate: {', '.join(sorted(unknown))}", file=sys.stderr)
             return 2
         configs = [c for c in configs if c.key in argv]
+    elif not everything:
+        # The heavy platforms are only up with `--profile heavy`.
+        configs = [c for c in configs if ("heavy" in c.tags) == heavy]
     missing = [c.key for c in configs if c.key not in expect]
     if missing:
         print(f"harness gates without an expectation in expect.yaml: {', '.join(missing)}", file=sys.stderr)

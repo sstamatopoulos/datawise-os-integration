@@ -5,15 +5,22 @@
 #
 # Per property, any of:
 #   value: 21.5              exactly one sample, with this value (polling gates)
+#   values: [1, 2]           exactly these values, in any order
+#   times: ["...Z"]          exactly these observation times, in any order
 #   count: [23, 25]          this many samples, inclusive
 #   min: / max:              bounds on every sample
+#   increasing: true         never goes down, in time order (a register)
 #   formula: "..."           every sample's value, from its time: `epoch` is
 #                            the sample's Unix time in seconds
 #   absent: true             the property must NOT come back (a sentinel)
 #
 # Per gate:
 #   window_hours: 24         for a windowed gate, fetch (now - N h, now]
+#   window: [start, end]     or exactly (start, end], for files with fixed dates
+#   prime: true              fetch once first and discard it (creates sessions)
+#   publish: [...]           then send these MQTT messages, before the checked fetch
 #   covers: "..."            what passing this proves, printed in the report
+#   status: {device: {attribute: value | "text" | {min: n}}}   what Gate.status() returns
 
 v_modbus:
   covers: "Modbus/TCP: unit ids, a 40001 base, int16 sign, uint32 low-word-first, float32, bits, input registers, coils"
@@ -30,7 +37,9 @@ v_modbus:
       occupancy: {value: 1}
 
 v_snmp_v2c:
-  covers: "SNMP v2c against net-snmp: INTEGER with scale, a Counter32 above 2^31"
+  covers: "SNMP v2c against net-snmp: INTEGER with scale, a Counter32 above 2^31, status() as Device attributes"
+  status:
+    snmp v2c ups: {batteryCharge: 0.87, agentLocation: "datagates verification harness", upTimeSeconds: {min: 1}}
   devices:
     snmp v2c ups:
       batteryLevel: {value: 0.87}
@@ -164,3 +173,133 @@ v_ngsi_v2_sth:
   devices:
     ngsi-v2 sth Room 120:
       temperature: {values: [21.0, 21.5, 22.0, 22.5]}
+
+# ── files ────────────────────────────────────────────────────────────
+# Fixed dates in winter, when Europe/Riga is UTC+2: local midnight is 22:00Z
+# the day before. `window` fetches exactly (start, end].
+v_csv_drop:
+  covers: "CSV: semicolons, decimal commas, local time, another meter's rows and a broken file next to the good one"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    csv gas meter:
+      gasConsumption: {values: [1.25, 0.75, 2.5], times: ["2026-01-09T22:00:00Z", "2026-01-09T23:00:00Z", "2026-01-10T00:00:00Z"]}
+      gasVolume:      {values: [1000.5, 1001.25, 1003.75]}
+
+v_excel_drop:
+  covers: "Excel by XlsxWriter: a title above the header, a forward-filled meter, a formula's cached value, month-only dates"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    excel invoices:
+      energyConsumption: {values: [812.4, 905.1, 870], times: ["2025-10-31T22:00:00Z", "2025-11-30T22:00:00Z", "2025-12-31T22:00:00Z"]}
+      waterConsumption:  {values: [14.2, 15.0, 13.9]}
+
+v_excel_dates:
+  covers: "Excel: a named sheet, real date cells, and a lock file and a workbook without that sheet that must cost nothing"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    excel daily water:
+      waterConsumption: {values: [3.25, 2.5], times: ["2026-01-09T22:00:00Z", "2026-01-10T22:00:00Z"]}
+
+v_xml_drop:
+  covers: "XML: a default namespace, an attribute two levels down, naive local times"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    xml meter:
+      energy: {values: [5120.5, 5131.25], times: ["2026-01-09T22:00:00Z", "2026-01-10T10:00:00Z"]}
+
+v_remote_sftp:
+  covers: "SFTP (OpenSSH via atmoz/sftp) with a password: list, pattern, download, parse"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    sftp heat meter:
+      energy: {values: [73410.5, 73412.0, 73414.25], times: ["2026-01-09T22:00:00Z", "2026-01-09T23:00:00Z", "2026-01-10T00:00:00Z"]}
+      flow:   {values: [1.2, 1.5, 0.9]}
+
+v_remote_ftp:
+  covers: "FTP (vsftpd) with a login, passive mode: list, SIZE, download, parse"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    ftp heat meter:
+      energy: {values: [73410.5, 73412.0, 73414.25]}
+      flow:   {values: [1.2, 1.5, 0.9]}
+
+# ── web services ─────────────────────────────────────────────────────
+v_http_json:
+  covers: "REST JSON behind a bearer token: parallel arrays, a null, a scale, status() from an info call"
+  status:
+    http json room: {batteryCharge: 0.87, rssi: -71, firmwareVersion: "2.0"}
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    http json room:
+      co2:              {values: [612, 640]}
+      temperature:      {values: [21.5, 21.75, 22.0], times: ["2026-01-10T10:00:00Z", "2026-01-10T10:15:00Z", "2026-01-10T10:30:00Z"]}
+      relativeHumidity: {values: [0.41, 0.42, 0.43]}
+
+v_http_xml:
+  covers: "XML over GET behind basic auth, default namespace, attribute timestamps"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    http xml meter:
+      energyConsumption: {values: [12.5, 13.0]}
+      flow:              {values: [1.2, 1.4]}
+
+v_http_soap:
+  covers: "SOAP 1.1: POST, the quoted SOAPAction the server demands, basic auth, rows inside a namespaced envelope"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    soap meter:
+      energyConsumption: {values: [401.5, 402.25], times: ["2026-01-10T00:00:00Z", "2026-01-10T01:00:00Z"]}
+
+v_http_csv:
+  covers: "A portal's CSV export: cp1257, a two-line title block, Latvian headers, day-first local dates, decimal commas"
+  window: ["2025-10-01T00:00:00Z", "2026-02-01T00:00:00Z"]
+  devices:
+    http csv portal:
+      energyConsumption: {values: [12.5, 13.25], times: ["2026-01-09T22:00:00Z", "2026-01-09T23:00:00Z"]}
+
+# ── the heavy profile ────────────────────────────────────────────────
+# Same series as the stores above; the Zabbix register is an unsigned item,
+# which takes integers, so it counts hours since the epoch instead.
+v_thingsboard:
+  covers: "ThingsBoard 4.0: tenant login, device telemetry by key, paged"
+  window_hours: 24
+  devices:
+    thingsboard meter:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+      energy:      {count: [23, 24], formula: "0.25 * (epoch // 3600)"}
+
+v_zabbix_token:
+  covers: "Zabbix 7.0 with an API token: history.get across a float and an unsigned item on one device"
+  window_hours: 24
+  devices:
+    zabbix with a token:
+      temperature:  {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+      workingHours: {count: [23, 24], formula: "epoch // 3600"}
+
+v_zabbix_login:
+  covers: "Zabbix 7.0 with user.login"
+  window_hours: 24
+  devices:
+    zabbix with a login:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+
+v_ngsi_ld:
+  covers: "NGSI-LD temporal API (Orion-LD 1.5 with TRoE, Mintaka): observedAt history, the half-open window"
+  window_hours: 24
+  devices:
+    ngsi-ld station 7:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+
+v_ngsi_ld_discovered:
+  covers: "NGSI-LD discovery by entity_type on Orion-LD, the history from Mintaka (temporal_url), the entity's own name"
+  window_hours: 24
+  devices:
+    Station 7:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}
+
+v_ngsi_v2_quantumleap:
+  covers: "QuantumLeap on CrateDB: the time index from TimeInstant, Fiware-Service headers"
+  window_hours: 24
+  devices:
+    quantumleap sensor 001:
+      temperature: {count: [23, 24], formula: "20 + 0.5 * ((epoch // 3600) % 10)"}

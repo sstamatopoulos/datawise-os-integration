@@ -50,7 +50,8 @@ jobs:
       - name: the drivers import
         run: |
           python - <<'PY'
-          import asyncua, BAC0, openpyxl, paho.mqtt, paramiko, pymodbus, pysnmp, sqlalchemy
+          import asyncua, BAC0, openpyxl, paho.mqtt, paramiko, pymodbus, pysnmp, snap7, sqlalchemy
+          import pysnmp.hlapi.v3arch.asyncio   # the API the snmp gate uses (pysnmp 7)
           print("gate drivers ok")
           PY
       # The image runs SQLAlchemy 2.0 since Airflow 3.3; Airflow 3.0 pinned
@@ -101,6 +102,29 @@ jobs:
         # Tolerant on purpose: if the stack never came up, compose cannot even
         # interpolate .env, and a failing teardown would hide why.
         run: docker compose down -v || true
+
+  upstreams:
+    # Every gate against real upstream software seeded with known values,
+    # checked value by value (verify/README.md). The unit suite mocks each
+    # gate's transport at one method; this is the job that exercises the
+    # method, and it found three gates that passed every unit test and did
+    # not work at all. The heavy platforms (ThingsBoard, Zabbix, Orion-LD +
+    # Mintaka, QuantumLeap) run weekly in upstreams-heavy.yml instead.
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: build and start the upstreams
+        run: docker compose -f verify/compose.yml up -d --build --wait
+      - name: the gates against them
+        run: docker compose -f verify/compose.yml run --rm runner
+      - name: what the upstreams said, if it failed
+        if: failure()
+        continue-on-error: true
+        run: docker compose -f verify/compose.yml logs --tail 60
+      - name: stop the upstreams
+        if: always()
+        run: docker compose -f verify/compose.yml down -v || true
 
   dags-load:
     # The DAG factory needs Airflow. Every configured gate must build, the
