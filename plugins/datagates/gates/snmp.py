@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """
 SNMP gate — OIDs of anything with a management agent.
 
@@ -57,7 +60,7 @@ Two things worth knowing:
 - **pysnmp below 7 cannot run next to Airflow.** Airflow's constraints pin
   pyasn1 0.6.1 or newer, which removed `pyasn1.compat.octets`, and pysnmp
   4.x and 5.x import it on the first request. Every image this project
-  shipped before 0.3 installed pysnmp 5.1 and so had an SNMP gate that failed
+  shipped before 1.0 installed pysnmp 5.1 and so had an SNMP gate that failed
   on its first GET; the unit tests patch `_get` and could not see it. Found
   by the verification harness against net-snmp (verify/). pysnmp 7 is
   asyncio-only, so `_get` runs one event loop per device read.

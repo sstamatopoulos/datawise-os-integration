@@ -1,8 +1,8 @@
-# Citation metadata, read by GitHub ("Cite this repository") and by Zenodo.
+# Citation metadata, read by GitHub ("Cite this repository").
 #
 # Still to fill in (see docs/publishing-checklist.md):
-#   * the funding programme and grant number the project reports under;
-#   * the DOI Zenodo mints for the first release;
+#   * the funding programme and grant number are in NOTICE and the README
+#     (CFF 1.2 has no field for them);
 #   * further authors, with ORCIDs, as the consortium decides attribution.
 cff-version: 1.2.0
 title: "datawise-os-integration: configurable data gates for building and energy telemetry"
@@ -31,5 +31,6 @@ keywords:
   - OPC UA
   - data integration
 license: Apache-2.0
-version: 0.2.1
+version: 1.0.0
+date-released: 2026-12-23
 repository-code: "https://github.com/sstamatopoulos/datawise-os-integration"

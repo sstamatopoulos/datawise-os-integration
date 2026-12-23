@@ -39,6 +39,8 @@ A built-in gate ships with:
 - tests in the matching `tests/test_gates_*.py` that exercise `discover()`
   and `fetch()` on a recorded payload, with the transport mocked at one
   method. No test may touch the network;
+- the two SPDX header lines at the top of every new source file, and a row
+  in `THIRD_PARTY_LICENSES.md` for any new dependency;
 - **a case in `verify/`** wherever the upstream can run in a container: the
   real server (or an independent implementation of its protocol) seeded with
   known values, and the values checked in `verify/expect.yaml`. That is the

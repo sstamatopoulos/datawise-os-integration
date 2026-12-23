@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """`python -m datagates ...` — see datagates.cli.
 
 The guard checks the package, not only the name, and that is not pedantry.

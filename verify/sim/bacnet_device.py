@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """A BACnet/IP device (instance 1001) with points whose values are known exactly.
 
     analogInput:1     presentValue 21.5

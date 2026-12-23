@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """
 InfluxDB source gate — series from another InfluxDB, 1.x or 2.x.
 

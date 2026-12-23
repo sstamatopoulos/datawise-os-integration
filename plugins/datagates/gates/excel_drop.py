@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """
 Excel drop gate — the workbook a partner exports every month.
 

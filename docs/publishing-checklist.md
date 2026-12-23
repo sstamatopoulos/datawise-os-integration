@@ -15,9 +15,11 @@ worked through top to bottom by whoever presses the button; tick the items in
 - [x] Replace the placeholder URL in `pyproject.toml` (`[project.urls]`),
       `CITATION.cff` (`repository-code`) and
       `.github/ISSUE_TEMPLATE/config.yml`.
-- [ ] Confirm the copyright line and the licence with the consortium.
-      Apache-2.0 is the usual choice for Horizon Europe software outputs; the
-      decision and its reason are in `ROADMAP.md` §3.
+- [x] Confirm the copyright line and the licence with the consortium.
+      **Apache-2.0, confirmed 2026-12-23**; the reason is in `ROADMAP.md` §3.
+      `NOTICE`, SPDX headers and `THIRD_PARTY_LICENSES.md` are in place.
+      Still to confirm in writing: that the copyright holder named in
+      `NOTICE` is the sole owner (own result, not joint or Background).
 - [x] `CITATION.cff`: individual author added beside ICCS. **Done 2026-09-23.**
       Still open: ORCIDs, the funding programme and grant number, and further
       authors as the consortium decides attribution.
@@ -43,10 +45,10 @@ still unverified; these are the same items.
 - [x] Automate the above so it cannot rot: `scripts/integration_test.sh` and the
       `integration` CI job. **Done 2026-09-22**, and it has already caught a
       dependency bump that every other job passed.
-- [ ] At least one credentialed gate against a real upstream, ideally a legacy
+- [x] At least one credentialed gate against a real upstream, ideally a legacy
       one, so the field-protocol path is not published purely on unit tests.
-      The `sql` gate has run against SQLite — which found a data-loss bug in the
-      cursor backfill (§3) — but nothing needing a credential or a device has.
+      **Done 2026-09-24** as `verify/`: 20 gate types against real upstream
+      software, credentials included. The pilots' own devices remain unverified.
 
 ## 3. Check what you are about to publish
 
@@ -99,12 +101,13 @@ git check-ignore -v .env logs drop                                              
 ## 5. Release
 
 - [x] `CHANGELOG.md` finished and dated, with the unverified items named.
-- [x] Same version in `pyproject.toml` and `CITATION.cff` (0.2.0).
+- [x] Same version in `pyproject.toml`, `CITATION.cff` and
+      `plugins/datagates/__init__.py` (1.0.0).
+- [x] Tag `v1.0.0` and push. **Done 2026-12-23.**
+- [ ] Publish the GitHub release for `v1.0.0` from the changelog.
 - [x] Tag `v0.2.0` and push. **Done 2026-09-23.**
 - [x] GitHub release with notes covering the catalogue, what was verified, what
       was not, and the defects a running stack found. **Done 2026-09-23.**
-- [ ] Zenodo: enable it for the repository *before* tagging if you want a DOI,
-      then add the DOI to `CITATION.cff` and the README.
 - [ ] PyPI, when the gate contract has settled (ROADMAP M5). `pip install .`
       already works, so the remaining decision is the distribution name.
 

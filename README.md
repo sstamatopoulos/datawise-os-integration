@@ -285,4 +285,16 @@ first.
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE).
+Copyright 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON; see
+[NOTICE](NOTICE). Every source file carries an SPDX header, and the licences of
+the software this depends on are in
+[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+## Funding
+
+Developed in the DATAWiSE project, funded by the European Union under Horizon
+Europe grant agreement No 101147855. Views and opinions expressed are those of
+the authors only and do not necessarily reflect those of the European Union.
+Neither the European Union nor the granting authority can be held responsible
+for them.

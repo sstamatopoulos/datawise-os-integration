@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """The gates that read another store: SQL, InfluxDB, Prometheus, NGSI-LD, NGSI-v2, ENTSO-E.
 
 The SQL gate runs against a real SQLite database, so the bind parameters

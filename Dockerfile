@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 # The Airflow version and the Python version are written here and nowhere
 # else. The constraints file is derived from the image itself, so bumping this
 # one line (which is what Dependabot proposes) cannot leave the image enforcing

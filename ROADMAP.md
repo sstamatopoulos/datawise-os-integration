@@ -4,8 +4,8 @@
 It says what exists, what has been verified, why things are the way they are,
 and what to do next, in order. Read it before touching code.
 
-Last updated: 2026-09-22, by the session that built the gate catalogue
-(five gate types to twenty-four) and prepared the repository for publication.
+Last updated: 2026-12-23, by the session that completed the licensing
+(Apache-2.0, NOTICE, SPDX headers, third-party inventory) and released 1.0.0.
 
 ---
 
@@ -25,7 +25,7 @@ everything pilot-specific was left out on purpose:
 The private repository stays the production system. This one is the reusable
 framework. Improvements made here can be ported back, and vice versa, by hand.
 
-## 2. What exists now (0.2.1 and unreleased work)
+## 2. What exists now (1.0.0)
 
 | Area | State |
 |---|---|
@@ -374,7 +374,7 @@ warnings.
   every value. On its first run it found four gates that were green in CI and
   dead in practice: `snmp` (pysnmp 5 cannot import next to the pyasn1 in
   Airflow's constraints, so it failed on its first GET in every image shipped
-  before 0.3), `bacnet` (BAC0 is asyncio since 2024.9; the gate called a
+  before 1.0), `bacnet` (BAC0 is asyncio since 2024.9; the gate called a
   coroutine without awaiting it and stored nothing), `ngsi_v2` with STH-Comet
   (`hLimit` above STH's `maxPageSize` is a 400), and `zabbix` (unsigned items
   were never read on a device that also had a float one). A new gate type gets
@@ -462,8 +462,13 @@ warnings.
   model and a pointer, not observations as triples.
 - **Env-only settings, YAML-only gate config, `${VAR}` for secrets.** No
   `config.ini` files, ever.
-- **Apache-2.0** as the usual choice for Horizon Europe software outputs.
-  Change the LICENSE file if the consortium decides otherwise.
+- **Apache-2.0**, confirmed 2026-12-23 against the project's licensing guide:
+  permissive, so vendors can build on it and no prior consortium agreement is
+  needed as copyleft would require; and, unlike MIT or BSD, with an explicit
+  patent licence. No dependency is GPL or AGPL (`THIRD_PARTY_LICENSES.md`);
+  Orion-LD is AGPL but is a separate service reached over HTTP. A new
+  dependency gets a row in that file, and a GPL one is a reason to stop.
+  New source files carry the two SPDX lines the existing ones do.
 - **Gates only read.** Nothing in this platform writes to an upstream system.
   That is the first question the owner of a control network asks, and it is
   worth keeping true.
@@ -520,9 +525,8 @@ by somebody remembering to check.
       a named security contact with a reporting process and scope in
       `SECURITY.md`, and authorship in `CITATION.cff`. Branch protection and
       private vulnerability reporting are refused on a private repository, so
-      they are applied immediately after the switch to public. Still open in
-      `CITATION.cff`: the funding programme and grant number, and the Zenodo
-      DOI.
+      they are applied immediately after the switch to public. The funding programme and grant number went into `NOTICE` and the README
+      on 2026-12-23.
 - [x] Confirm CI is green on `main`. Done 2026-09-22: all five jobs
       (`lint-and-test` 3.12 and 3.13, `packaging`, `gate-extras`, `dags-load`).
       The first run failed on `dags-load` and the fix is recorded in §3.

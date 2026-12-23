@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """The web gates: CSV exports, SOAP/XML services, oBIX, Zabbix, MQTT.
 
 Every payload here is the shape a real upstream answers with, recorded

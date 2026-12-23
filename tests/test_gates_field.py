@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """The field-protocol gates: Modbus, BACnet, OPC UA, S7, SNMP.
 
 None of these can be reached from a test, and none of them need to be:

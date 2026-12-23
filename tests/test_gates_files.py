@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """The file gates: Excel workbooks, XML exports, and files pulled off SFTP/FTP.
 
 Real files are written into tmp_path and read back through the gate, so

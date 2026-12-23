@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """The shared machinery: field maps, timestamps, binary decoding, HTTP policy, XML rows.
 
 These are the parts every gate leans on, so a bug here is a bug in

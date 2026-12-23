@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 # net-snmp's agent, the one most UPS and PDU management cards are built on.
 # A real agent rather than a recorded walk: the gate has to cope with what an
 # agent actually answers (types, missing instances, v3 authentication).

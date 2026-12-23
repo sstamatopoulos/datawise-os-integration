@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+# SPDX-License-Identifier: Apache-2.0
+
 """
 Modbus gate — registers of a PLC, meter, inverter or gateway, over
 Modbus/TCP or Modbus/RTU tunnelled through a serial-to-Ethernet gateway.

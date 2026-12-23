@@ -6,9 +6,16 @@ Notable changes per release. Dates are ISO. The project follows
 what "public" means here, and a breaking change to either gets a major bump
 and a migration note.
 
-## Unreleased
+## 1.0.0 — 2026-12-23
 
 ### Added
+
+- **Licensing made complete.** Apache-2.0 is confirmed as the licence. A
+  `NOTICE` file names the copyright holder and the EU funding (Horizon
+  Europe grant agreement No 101147855), every source file carries an SPDX
+  header, `THIRD_PARTY_LICENSES.md` inventories the dependencies and the
+  services the stack runs, and the README states licence, copyright and
+  funding.
 
 - **`verify/`: every gate against real upstream software.** A compose file of
   real servers seeded with known values — net-snmp, Mosquitto, PostgreSQL,
