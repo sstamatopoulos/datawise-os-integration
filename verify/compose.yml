@@ -1,0 +1,358 @@
+# The verification harness: real upstream software, seeded with known values,
+# and a runner that points the gates at it. See verify/README.md.
+#
+#   docker compose -f verify/compose.yml up -d --build --wait
+#   docker compose -f verify/compose.yml run --rm runner
+#   docker compose -f verify/compose.yml down -v
+#
+# Separate from the platform's docker-compose.yml on purpose: none of this is
+# part of a deployment, and none of it needs Orion-LD or InfluxDB to run.
+
+name: datagates-verify
+
+x-sim: &sim
+  build: ./sim
+  image: datagates-verify-sim:local
+  restart: "no"
+  init: true          # python as PID 1 ignores SIGTERM; without this, `down` waits 10 s per simulator
+
+volumes:
+  drop:              # what the seed writes for the file gates (Excel workbooks)
+
+networks:
+  verify:
+    ipam:
+      # Dynamic addresses from the upper half only, so the fixed ones below
+      # (.5 the runner, .20 the BACnet device) are never handed out first.
+      config: [{subnet: 172.30.0.0/24, ip_range: 172.30.0.128/25}]
+
+services:
+  # ── the runner: the platform's own image, drivers and constraints ──
+  runner:
+    build: ..
+    image: datagates-airflow:local
+    profiles: [runner]
+    # A database driver is the deployment's choice, not the image's
+    # (requirements-gates.txt lists them commented out). Postgres needs none:
+    # the image has psycopg2 for Airflow's own metadata database. MariaDB
+    # needs PyMySQL, installed here.
+    entrypoint: ["sh", "-c", "pip install --user -q --disable-pip-version-check PyMySQL && exec python /opt/verify/run.py \"$$@\"", "run"]
+    user: airflow
+    depends_on:
+      seed: {condition: service_completed_successfully}
+      postgres: {condition: service_healthy}
+      mariadb: {condition: service_healthy}
+    environment:
+      PYTHONPATH: /opt/airflow/plugins
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ../plugins:/opt/airflow/plugins:ro
+      - .:/opt/verify
+      - drop:/opt/verify-drop:ro
+    networks:
+      verify: {ipv4_address: 172.30.0.5}     # the BACnet gate binds to it
+
+  # ── field protocols ────────────────────────────────────────────────
+  sim-modbus:
+    <<: *sim
+    command: ["python", "modbus_server.py"]
+    networks: [verify]
+
+  sim-opcua:
+    <<: *sim
+    command: ["python", "opcua_server.py"]
+    networks: [verify]
+
+  sim-s7:
+    <<: *sim
+    command: ["python", "s7_server.py"]
+    networks: [verify]
+
+  sim-bacnet:
+    <<: *sim
+    command: ["python", "bacnet_device.py", "172.30.0.20/24"]
+    networks:
+      verify: {ipv4_address: 172.30.0.20}
+
+  snmpd:
+    build: ./snmpd
+    image: datagates-verify-snmpd:local
+    networks: [verify]
+
+  # ── messaging ──────────────────────────────────────────────────────
+  mosquitto:
+    image: eclipse-mosquitto:2
+    # mosquitto_passwd is the only supported way to hash a password, so the
+    # file is written here rather than committed.
+    command:
+      - sh
+      - -c
+      - >-
+        rm -f /mosquitto/data/passwd && mosquitto_passwd -b -c /mosquitto/data/passwd verify verify-password &&
+        chown mosquitto:mosquitto /mosquitto/data/passwd && chmod 0700 /mosquitto/data/passwd &&
+        exec mosquitto -c /mosquitto/config/mosquitto.conf
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    networks: [verify]
+
+  # ── databases and time-series stores ───────────────────────────────
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: historian
+      POSTGRES_PASSWORD: verify-admin
+    volumes:
+      - ./seed/postgres.sql:/docker-entrypoint-initdb.d/10-history.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "historian"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  mariadb:
+    image: mariadb:11
+    environment:
+      MARIADB_DATABASE: verify
+      MARIADB_ROOT_PASSWORD: verify-admin
+    volumes:
+      - ./seed/mariadb.sql:/docker-entrypoint-initdb.d/10-heat.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  influxdb1:
+    image: influxdb:1.8
+    environment:
+      INFLUXDB_DB: building
+      INFLUXDB_HTTP_AUTH_ENABLED: "true"
+      INFLUXDB_ADMIN_USER: admin
+      INFLUXDB_ADMIN_PASSWORD: verify-admin
+      INFLUXDB_USER: verify
+      INFLUXDB_USER_PASSWORD: verify-password
+    networks: [verify]
+
+  influxdb2:
+    image: influxdb:2.7
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: verify
+      DOCKER_INFLUXDB_INIT_PASSWORD: verify-password
+      DOCKER_INFLUXDB_INIT_ORG: verify
+      DOCKER_INFLUXDB_INIT_BUCKET: legacy
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: verify-token-000000000000
+    networks: [verify]
+
+  sim-exporter:
+    <<: *sim
+    command: ["python", "exporter.py"]
+    networks: [verify]
+
+  prometheus:
+    image: prom/prometheus:v3.0.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    networks: [verify]
+
+  # ── FIWARE NGSI-v2: Orion and STH-Comet ────────────────────────────
+  mongo-v2:
+    # 4.4, not newer: STH-Comet 2.10 bundles a MongoDB driver that cannot
+    # write to MongoDB 6 (every notification times out, every read is a
+    # MongoError). Orion 4 is happy with either.
+    image: mongo:4.4
+    healthcheck:
+      test: ["CMD", "mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  orion-v2:
+    image: fiware/orion:4.0.0
+    command: ["-dbURI", "mongodb://mongo-v2:27017", "-logLevel", "WARN"]
+    depends_on:
+      mongo-v2: {condition: service_healthy}
+    networks: [verify]
+
+  # STH-Comet takes only `attrsFormat: legacy` notifications (a normalized
+  # one hangs until the sender gives up), and Orion 4 refuses to send legacy.
+  # A site with STH-Comet is therefore a site on Orion 3.x, and so is this.
+  orion-v3:
+    image: fiware/orion:3.12.0
+    command: ["-dbhost", "mongo-v2", "-db", "orion3", "-logLevel", "WARN"]
+    depends_on:
+      mongo-v2: {condition: service_healthy}
+    networks: [verify]
+
+  sth-comet:
+    image: fiware/sth-comet:2.10.0
+    environment:
+      STH_HOST: 0.0.0.0
+      DB_URI: mongo-v2:27017
+      LOGOPS_LEVEL: WARN
+    # It exits, rather than retries, when MongoDB is not up yet.
+    depends_on:
+      mongo-v2: {condition: service_healthy}
+    restart: on-failure
+    networks: [verify]
+
+  # ── one-shot: load the known series into the stores above ──────────
+  seed:
+    <<: *sim
+    command: ["python", "seed.py", "influx1", "influx2", "orion_v2", "excel"]
+    depends_on: [influxdb1, influxdb2, orion-v2, orion-v3, sth-comet]
+    volumes:
+      - drop:/drop
+    networks: [verify]
+
+  # ── files: an SFTP and an FTP server holding a partner's exports ───
+  sftp:
+    image: atmoz/sftp:alpine
+    command: ["verify:verify-password:1001"]
+    volumes:
+      - ./seed/remote:/home/verify/exports:ro
+    networks: [verify]
+
+  ftp:
+    # vsftpd, the FTP server most of those partner boxes actually run.
+    image: delfer/alpine-ftp-server:latest
+    environment:
+      USERS: "verify|verify-password|/home/verify"
+    # In the foreground. The image's own start forks vsftpd into the
+    # background and watches the newest vsftpd pid, which is sometimes a
+    # short-lived child: then it decides vsftpd died and stops the container.
+    # Given a command, the image creates the users and runs it instead.
+    # Options after the config file override it; pasv_address is the address
+    # passive mode tells clients to connect to.
+    command: ["vsftpd", "/etc/vsftpd/vsftpd.conf", "-obackground=NO", "-opasv_address=172.30.0.30",
+              "-opasv_min_port=21000", "-opasv_max_port=21010"]
+    volumes:
+      - ./seed/remote:/home/verify/exports:ro
+    networks:
+      verify: {ipv4_address: 172.30.0.30}
+
+  # ── web services behind the logins a legacy service would demand ───
+  web:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/htpasswd:/etc/nginx/htpasswd:ro
+      - ./seed/http:/srv:ro
+    networks: [verify]
+
+  # ════════════════════════════════════════════════════════════════════
+  # The `heavy` profile: platforms, each a few containers and a minute or
+  # two to start. `docker compose -f verify/compose.yml --profile heavy ...`
+  # and then `run --rm runner --heavy`.
+  # ════════════════════════════════════════════════════════════════════
+
+  # ── ThingsBoard (embedded PostgreSQL, demo tenant) ─────────────────
+  thingsboard:
+    image: thingsboard/tb-postgres:4.0.1
+    profiles: [heavy]
+    environment:
+      TB_QUEUE_TYPE: in-memory
+    networks: [verify]
+
+  # ── Zabbix 7.0 (server, web API, PostgreSQL) ───────────────────────
+  zabbix-db:
+    image: postgres:16
+    profiles: [heavy]
+    environment: {POSTGRES_USER: zabbix, POSTGRES_PASSWORD: zabbix, POSTGRES_DB: zabbix}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "zabbix"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:alpine-7.0-latest
+    profiles: [heavy]
+    environment: {DB_SERVER_HOST: zabbix-db, POSTGRES_USER: zabbix, POSTGRES_PASSWORD: zabbix, POSTGRES_DB: zabbix}
+    depends_on:
+      zabbix-db: {condition: service_healthy}
+    networks: [verify]
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-7.0-latest
+    profiles: [heavy]
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: zabbix-db
+      POSTGRES_USER: zabbix
+      POSTGRES_PASSWORD: zabbix
+      POSTGRES_DB: zabbix
+      PHP_TZ: UTC
+    depends_on: [zabbix-server]
+    networks: [verify]
+
+  # ── NGSI-LD with a temporal API: Orion-LD + TRoE + Mintaka ─────────
+  # Orion-LD alone has no /temporal endpoint. It writes every change to
+  # TimescaleDB ("TRoE"), and Mintaka serves the temporal API from there --
+  # which is what a FIWARE site that answers temporal queries runs.
+  mongo-ld:
+    image: mongo:4.4
+    profiles: [heavy]
+    networks: [verify]
+
+  timescale:
+    image: timescale/timescaledb-ha:pg14-latest
+    profiles: [heavy]
+    environment: {POSTGRES_PASSWORD: verify-admin}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 3s
+      retries: 40
+    networks: [verify]
+
+  orion-ld:
+    image: fiware/orion-ld:1.5.1
+    profiles: [heavy]
+    command: ["-dbhost", "mongo-ld", "-troe", "-troeHost", "timescale", "-troeUser", "postgres",
+              "-troePwd", "verify-admin", "-logLevel", "WARN"]
+    depends_on:
+      mongo-ld: {condition: service_started}
+      timescale: {condition: service_healthy}
+    networks: [verify]
+
+  mintaka:
+    image: fiware/mintaka:0.7.0
+    profiles: [heavy]
+    environment:
+      DATASOURCES_DEFAULT_HOST: timescale
+      DATASOURCES_DEFAULT_USERNAME: postgres
+      DATASOURCES_DEFAULT_PASSWORD: verify-admin
+      DATASOURCES_DEFAULT_DATABASE: orion
+      BASEPATH: /ngsi-ld/v1
+    depends_on: [orion-ld]
+    restart: on-failure            # it exits if Orion-LD has not created its database yet
+    networks: [verify]
+
+  # ── NGSI-v2 history the other way: QuantumLeap on CrateDB ──────────
+  crate:
+    image: crate:5.8
+    profiles: [heavy]
+    # single-node skips the production bootstrap checks (vm.max_map_count),
+    # which a developer's Docker host usually fails.
+    command: ["crate", "-Cdiscovery.type=single-node"]
+    environment: {CRATE_HEAP_SIZE: 512m}
+    networks: [verify]
+
+  quantumleap:
+    image: orchestracities/quantumleap:1.0.0
+    profiles: [heavy]
+    environment: {CRATE_HOST: crate, LOGLEVEL: WARNING}
+    depends_on: [crate]
+    networks: [verify]
+
+  # ── one-shot: load the platforms above, and write the ids they minted ─
+  seed-heavy:
+    <<: *sim
+    profiles: [heavy]
+    command: ["python", "seed.py", "thingsboard", "zabbix", "ngsi_ld", "quantumleap"]
+    # Started, not healthy: the seeder waits for each platform's own API,
+    # which is the only readiness signal that means anything here.
+    depends_on: [thingsboard, zabbix-web, orion-ld, mintaka, quantumleap]
+    volumes:
+      - drop:/drop
+    networks: [verify]

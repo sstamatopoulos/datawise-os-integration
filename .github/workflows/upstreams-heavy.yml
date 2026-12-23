@@ -1,0 +1,29 @@
+name: upstreams-heavy
+# The platform upstreams of verify/: ThingsBoard, Zabbix, Orion-LD with TRoE
+# and Mintaka, QuantumLeap on CrateDB. Several minutes and several GB each, so
+# weekly and on demand rather than on every push; the light upstreams run in
+# ci.yml. See verify/README.md.
+on:
+  schedule: [{cron: "17 4 * * 1"}]
+  workflow_dispatch:
+
+jobs:
+  heavy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: build and start the platforms
+        run: |
+          docker compose -f verify/compose.yml --profile heavy up -d --build
+          # waits for each platform's own API, up to 15 minutes for ThingsBoard
+          docker compose -f verify/compose.yml --profile heavy up seed-heavy --exit-code-from seed-heavy
+      - name: the gates against them
+        run: docker compose -f verify/compose.yml run --rm runner --heavy
+      - name: what the platforms said, if it failed
+        if: failure()
+        continue-on-error: true
+        run: docker compose -f verify/compose.yml --profile heavy logs --tail 80
+      - name: stop
+        if: always()
+        run: docker compose -f verify/compose.yml --profile heavy down -v || true

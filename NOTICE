@@ -1,0 +1,10 @@
+DATAWiSE open-source integration platform (datawise-os-integration)
+Copyright 2026 ICCS EREVNITIKO PANEPISTIMIAKO INSTITOUTO SYSTIMATON EPIKOINONION KAI YPOLOGISTON
+
+Developed in the DATAWiSE project, funded by the European Union under
+Horizon Europe grant agreement No 101147855.
+
+This product is licensed under the Apache License, Version 2.0; see LICENSE.
+The licences of the third-party software it depends on at run time are listed
+in THIRD_PARTY_LICENSES.md. None of that software is redistributed in this
+repository.

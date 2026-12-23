@@ -1,0 +1,17 @@
+.env
+*.env
+logs/
+# the root one only: verify/seed/drop holds the harness's seed files, and an
+# unanchored `drop/` kept them out of the repository, so CI had none to read
+/drop/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.pem
+*.key
+config/airflow.cfg
+config/gates.local.yaml
+
+# scratch directory of scripts/integration_test.sh
+.integration.*/

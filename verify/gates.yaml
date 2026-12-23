@@ -1,0 +1,535 @@
+# The gates of the verification harness, each pointed at a real upstream in
+# verify/compose.yml. Same format as config/gates.yaml; the expected values
+# are in verify/expect.yaml, keyed by gate key and device name.
+#
+# Every address is on the harness network (172.30.0.0/24), fixed because
+# BACnet/IP binds to an interface address rather than to a hostname.
+
+gates:
+  # ── field protocols ────────────────────────────────────────────────
+  - key: v_modbus
+    type: modbus
+    options:
+      devices:
+        - id: ahu1
+          name: modbus unit 1
+          host: sim-modbus
+          unit: 1
+          base: 40001
+          fields:
+            "40001":   {property: temperature, unit: CEL, type: int16, scale: 0.1}
+            "40002":   {property: returnTemperature, unit: CEL, type: int16, scale: 0.1}
+            "40010":   {property: energy, unit: KWH, type: uint32, word_order: little, cumulative: true}
+            "40012":   {property: voltage, unit: VLT, type: float32}
+            "40020.3": {property: alarmState, unit: C62}
+            "40020.2": {property: pumpState, unit: C62}
+        - id: meter2
+          name: modbus unit 2
+          host: sim-modbus
+          unit: 2
+          fields:
+            "0": {property: power, unit: KWT, table: input, type: uint16, scale: 0.01}
+            "5": {property: occupancy, unit: C62, table: coil}
+
+  - key: v_snmp_v2c
+    type: snmp
+    options:
+      version: 2c
+      community: public
+      status:
+        "1.3.6.1.2.1.33.1.2.4.0": {attribute: batteryCharge, scale: 0.01}
+        "1.3.6.1.2.1.1.6.0":      {attribute: agentLocation, type: text}      # sysLocation, an OctetString
+        "1.3.6.1.2.1.1.3.0":      {attribute: upTimeSeconds, scale: 0.01}     # sysUpTime, TimeTicks
+      devices:
+        - id: ups
+          name: snmp v2c ups
+          host: snmpd
+          fields:
+            "1.3.6.1.2.1.33.1.2.4.0":     {property: batteryLevel, unit: P1, scale: 0.01}
+            "1.3.6.1.2.1.33.1.4.4.1.4.1": {property: power, unit: KWT, scale: 0.001}
+            "1.3.6.1.2.1.33.1.3.3.1.3.1": {property: voltage, unit: VLT, scale: 0.1}
+            "1.3.6.1.4.1.99999.1.1.0":    {property: energy, unit: KWH, scale: 0.001, cumulative: true}
+
+  - key: v_snmp_v3
+    type: snmp
+    options:
+      version: 3
+      user: verify
+      auth: {protocol: SHA, key: verify-auth-key}
+      privacy: {protocol: AES, key: verify-priv-key}
+      devices:
+        - id: ups
+          name: snmp v3 ups
+          host: snmpd
+          fields:
+            "1.3.6.1.2.1.33.1.2.4.0": {property: batteryLevel, unit: P1, scale: 0.01}
+
+  - key: v_opcua
+    type: opcua
+    options:
+      endpoint: "opc.tcp://sim-opcua:4840/"
+      devices:
+        - id: chiller1
+          name: opcua present values
+          fields:
+            "ns=2;i=1002":              {property: temperature, unit: CEL}
+            "ns=2;s=Chiller1.Power":    {property: power, unit: KWT}
+            "ns=2;s=Chiller1.Running":  {property: pumpState, unit: C62}
+
+  - key: v_opcua_user
+    type: opcua
+    options:
+      endpoint: "opc.tcp://sim-opcua:4840/"
+      username: verify
+      password: verify-password
+      devices:
+        - id: chiller1
+          name: opcua with a username
+          fields:
+            "ns=2;s=Chiller1.Power": {property: power, unit: KWT}
+
+  - key: v_opcua_history
+    type: opcua
+    options:
+      endpoint: "opc.tcp://sim-opcua:4840/"
+      history: true
+      devices:
+        - id: chiller1
+          name: opcua historian
+          fields:
+            "ns=2;s=Chiller1.ReturnTemp": {property: returnTemperature, unit: CEL}
+
+  - key: v_s7
+    type: s7
+    options:
+      devices:
+        - id: hs1
+          name: s7 plc
+          host: sim-s7
+          rack: 0
+          slot: 1
+          fields:
+            supplyT:   {property: temperature, unit: CEL, db: 10, start: 0, type: float32}
+            returnT:   {property: returnTemperature, unit: CEL, db: 10, start: 4, type: float32}
+            heatTotal: {property: energy, unit: KWH, db: 10, start: 8, type: uint32, cumulative: true}
+            pumpOn:    {property: pumpState, unit: C62, db: 10, start: 12, type: bool, bit: 0}
+            flowM:     {property: flow, unit: MQH, area: merker, start: 0, type: float32}
+
+  - key: v_bacnet
+    type: bacnet
+    options:
+      bind: 172.30.0.5/24
+      devices:
+        - id: ahu1
+          name: bacnet device 1001
+          address: 172.30.0.20
+          fields:
+            "analogInput:1":  {property: temperature, unit: CEL}
+            "analogValue:12": {property: temperatureSetpoint, unit: CEL}
+            "analogInput:7":  {property: co2, unit: "59", invalid: [-9999]}
+            "binaryInput:3":  {property: occupancy, unit: C62}
+
+  # ── messaging ──────────────────────────────────────────────────────
+  - key: v_mqtt
+    type: mqtt
+    options:
+      host: mosquitto
+      username: verify
+      password: verify-password
+      client_id: datagates-verify
+      collect_seconds: 3
+      devices:
+        - id: room120
+          name: mqtt room 120
+          topic: "verify/room120/up"
+          time_field: time
+          fields:
+            "object.co2":         {property: co2, unit: "59"}
+            "object.temperature": {property: temperature, unit: CEL}
+        - id: m1
+          name: mqtt meter m1
+          topic: "verify/meter/+/power"
+          payload: value
+          fields:
+            value: {property: power, unit: KWT}
+
+  # ── databases ──────────────────────────────────────────────────────
+  - key: v_sql_postgres
+    type: sql
+    options:
+      dsn: "postgresql+psycopg2://gate:verify-password@postgres/historian"
+      layout: long
+      query: |
+        SELECT tagname, ts, value
+        FROM   history
+        WHERE  tagname LIKE :device_id || '.%' AND ts > :start AND ts <= :end
+        ORDER  BY ts
+      timestamp_column: ts
+      property_column: tagname
+      value_column: value
+      timezone: Europe/Riga
+      columns:
+        "AHU1.SupplyTemp": {property: temperature, unit: CEL}
+        "AHU1.Energy":     {property: energy, unit: KWH, cumulative: true}
+      devices:
+        - {id: "AHU1", name: sql postgres AHU1}
+
+  - key: v_sql_mariadb
+    type: sql
+    options:
+      dsn: "mysql+pymysql://gate:verify-password@mariadb/verify"
+      layout: wide
+      query: |
+        SELECT ts, t_supply, kwh
+        FROM   heat
+        WHERE  meter = :device_id AND ts > :start AND ts <= :end
+        ORDER  BY ts
+      timestamp_column: ts
+      timezone: UTC
+      columns:
+        t_supply: {property: temperature, unit: CEL}
+        kwh:      {property: energy, unit: KWH, cumulative: true}
+      devices:
+        - {id: "5432", name: sql mariadb meter 5432}
+
+  - key: v_influx1
+    type: influx_source
+    options:
+      url: "http://influxdb1:8086"
+      version: 1
+      database: building
+      username: verify
+      password: verify-password
+      devices:
+        - id: ahu1
+          name: influx 1.8 ahu1
+          measurement: hvac
+          tags: {device: ahu1}
+          fields:
+            temp_supply: {property: temperature, unit: CEL}
+            kwh_total:   {property: energy, unit: KWH, cumulative: true}
+
+  - key: v_influx2
+    type: influx_source
+    options:
+      url: "http://influxdb2:8086"
+      version: 2
+      bucket: legacy
+      org: verify
+      token: verify-token-000000000000
+      devices:
+        - id: ahu1
+          name: influx 2 ahu1
+          measurement: hvac
+          tags: {device: ahu1}
+          fields:
+            temp_supply: {property: temperature, unit: CEL}
+            kwh_total:   {property: energy, unit: KWH, cumulative: true}
+
+  - key: v_prometheus
+    type: prometheus
+    options:
+      url: "http://prometheus:9090"
+      step: 15s
+      devices:
+        - id: A
+          name: prometheus rack A
+          fields:
+            'verify_temperature_celsius{{rack="{device_id}"}}': {property: temperature, unit: CEL}
+            'verify_energy_kwh_total{{rack="{device_id}"}}':    {property: energy, unit: KWH, cumulative: true}
+
+  # ── FIWARE NGSI-v2 ─────────────────────────────────────────────────
+  - key: v_ngsi_v2_current
+    type: ngsi_v2
+    options:
+      url: "http://orion-v2:1026"
+      history: none
+      service: verify
+      service_path: /buildings
+      devices:
+        - id: "Room:120"
+          name: ngsi-v2 current Room 120
+          entity_type: Room
+          fields:
+            temperature: {property: temperature, unit: CEL}
+            co2:         {property: co2, unit: "59"}
+
+  - key: v_ngsi_v2_sth
+    type: ngsi_v2
+    options:
+      url: "http://orion-v3:1026"
+      history: sth
+      history_url: "http://sth-comet:8666"
+      service: verify
+      service_path: /buildings
+      devices:
+        - id: "Room:120"
+          name: ngsi-v2 sth Room 120
+          entity_type: Room
+          fields:
+            temperature: {property: temperature, unit: CEL}
+
+  # ── files ──────────────────────────────────────────────────────────
+  - key: v_csv_drop
+    type: csv_drop
+    options:
+      directory: /opt/verify/seed/drop/csv
+      delimiter: ";"
+      timestamp_column: Timestamp
+      timestamp_format: "%Y-%m-%d %H:%M:%S"
+      timezone: Europe/Riga
+      device_column: MeterId
+      columns:
+        Consumption: {property: gasConsumption, unit: MTQ}
+        Index:       {property: gasVolume, unit: MTQ, cumulative: true}
+      devices:
+        - {id: J00025571, name: csv gas meter}
+
+  - key: v_excel_drop
+    type: excel_drop
+    options:
+      directory: /opt/verify-drop/excel
+      pattern: "invoices_*.xlsx"
+      sheet: 0
+      header_row: 2
+      timestamp_column: Month
+      timestamp_format: "%Y-%m"
+      timezone: Europe/Riga
+      device_column: Meter
+      forward_fill: [Meter]
+      columns:
+        kWh: {property: energyConsumption, unit: KWH}
+        m3:  {property: waterConsumption, unit: MTQ}
+      devices:
+        - {id: J0025571, name: excel invoices}
+
+  - key: v_excel_dates
+    type: excel_drop
+    options:
+      directory: /opt/verify-drop/excel
+      pattern: "*.xlsx"                # the lock file matches too, on purpose
+      sheet: Daily
+      timestamp_column: Date
+      timezone: Europe/Riga
+      columns:
+        Water m3: {property: waterConsumption, unit: MTQ}
+      devices:
+        - {id: daily, name: excel daily water}
+
+  - key: v_xml_drop
+    type: xml_drop
+    options:
+      directory: /opt/verify/seed/drop/xml
+      pattern: "*.xml"
+      row_path: ".//MeterReading"
+      device_selector: "@meterId"
+      timestamp_selector: "ReadingTime"
+      timezone: Europe/Riga
+      columns:
+        "Value/@kWh": {property: energy, unit: KWH, cumulative: true}
+      devices:
+        - {id: J0025571, name: xml meter}
+
+  - key: v_remote_sftp
+    type: remote_drop
+    options:
+      protocol: sftp
+      host: sftp
+      username: verify
+      password: verify-password
+      remote_dir: /exports
+      directory: /tmp/verify-remote/sftp
+      format: csv
+      pattern: "*.csv"
+      delimiter: ";"
+      timestamp_column: Timestamp
+      timestamp_format: "%Y-%m-%d %H:%M"
+      timezone: Europe/Riga
+      device_column: MeterId
+      columns:
+        Energy: {property: energy, unit: KWH, cumulative: true}
+        Flow:   {property: flow, unit: MQH}
+      devices:
+        - {id: "5432", name: sftp heat meter}
+
+  - key: v_remote_ftp
+    type: remote_drop
+    options:
+      protocol: ftp
+      host: ftp
+      username: verify
+      password: verify-password
+      remote_dir: /home/verify/exports
+      directory: /tmp/verify-remote/ftp
+      format: csv
+      pattern: "*.csv"
+      delimiter: ";"
+      timestamp_column: Timestamp
+      timestamp_format: "%Y-%m-%d %H:%M"
+      timezone: Europe/Riga
+      device_column: MeterId
+      columns:
+        Energy: {property: energy, unit: KWH, cumulative: true}
+        Flow:   {property: flow, unit: MQH}
+      devices:
+        - {id: "5432", name: ftp heat meter}
+
+  # ── web services ───────────────────────────────────────────────────
+  - key: v_http_json
+    type: http_json
+    options:
+      url: "http://web/api/device/{device_id}/sensor-data"
+      params: {fromDate: "{start_date}", toDate: "{end_date}"}
+      auth: {type: bearer, token: verify-token}
+      layout: columns
+      status:
+        url: "http://web/api/device/{device_id}/info"
+        path: data
+        fields:
+          battery: {attribute: batteryCharge, scale: 0.01}
+          rssi:    {attribute: rssi}
+          fw:      {attribute: firmwareVersion, type: text}
+      time_field: timestamp
+      time_format: iso
+      fields:
+        co2:         {property: co2, unit: "59"}
+        temperature: {property: temperature, unit: CEL}
+        humidity:    {property: relativeHumidity, unit: P1, scale: 0.01}
+      devices:
+        - {id: 25667, name: http json room}
+
+  - key: v_http_xml
+    type: http_xml
+    options:
+      url: "http://web/ws/readings"
+      params: {meter: "{device_id}", from: "{start_iso}", to: "{end_iso}"}
+      auth: {type: basic, username: verify, password: verify-password}
+      row_path: ".//Reading"
+      timestamp_selector: "@time"
+      fields:
+        Value: {property: energyConsumption, unit: KWH}
+        Flow:  {property: flow, unit: MQH}
+      devices:
+        - {id: "5432", name: http xml meter}
+
+  - key: v_http_soap
+    type: http_xml
+    options:
+      url: "http://web/soap/readings"
+      method: POST
+      soap_action: "urn:GetMeterReadings"
+      auth: {type: basic, username: verify, password: verify-password}
+      body: |
+        <soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">
+          <soapenv:Body>
+            <GetMeterReadings>
+              <meterId>{device_id}</meterId>
+              <from>{start_iso}</from>
+              <to>{end_iso}</to>
+            </GetMeterReadings>
+          </soapenv:Body>
+        </soapenv:Envelope>
+      row_path: ".//MeterReading"
+      timestamp_selector: "@time"
+      fields:
+        Value: {property: energyConsumption, unit: KWH}
+      devices:
+        - {id: "5432", name: soap meter}
+
+  - key: v_http_csv
+    type: http_csv
+    options:
+      url: "http://web/portal/export"
+      params: {meter: "{device_id}", from: "{start_date}", to: "{end_date}", format: csv}
+      auth: {type: basic, username: verify, password: verify-password}
+      delimiter: ";"
+      encoding: cp1257
+      skip_rows: 2
+      timestamp_column: Laiks
+      timestamp_format: "%d.%m.%Y %H:%M"
+      timezone: Europe/Riga
+      columns:
+        "Patēriņš, kWh": {property: energyConsumption, unit: KWH}
+      devices:
+        - {id: "5432", name: http csv portal}
+
+  # ── the heavy profile: platforms ───────────────────────────────────
+  # Ids in ${...} are minted by the seeder and read from the env file it
+  # writes (see verify/run.py, load_minted_ids).
+  - key: v_thingsboard
+    type: thingsboard
+    tags: [heavy]
+    options:
+      base_url: "http://thingsboard:9090/api"
+      username: tenant@thingsboard.org
+      password: tenant
+      devices:
+        - id: verify-meter
+          name: thingsboard meter
+          tb_device_id: "${TB_DEVICE_ID}"
+          keys:
+            energy:      {key: Qel1__A, unit: KWH, cumulative: true}
+            temperature: {key: Tin, unit: CEL}
+
+  - key: v_zabbix_token
+    type: zabbix
+    tags: [heavy]
+    options:
+      url: "http://zabbix-web:8080/api_jsonrpc.php"
+      token: "${ZABBIX_TOKEN}"
+      devices:
+        - id: crac1
+          name: zabbix with a token
+          fields:
+            "${ZABBIX_ITEM_TEMP}":   {property: temperature, unit: CEL}
+            "${ZABBIX_ITEM_ENERGY}": {property: workingHours, unit: HUR, cumulative: true}
+
+  - key: v_zabbix_login
+    type: zabbix
+    tags: [heavy]
+    options:
+      url: "http://zabbix-web:8080/api_jsonrpc.php"
+      user: Admin
+      password: zabbix
+      devices:
+        - id: crac1
+          name: zabbix with a login
+          fields:
+            "${ZABBIX_ITEM_TEMP}": {property: temperature, unit: CEL}
+
+  - key: v_ngsi_ld
+    type: ngsi_ld
+    tags: [heavy]
+    options:
+      url: "http://mintaka:8080"
+      devices:
+        - id: "urn:ngsi-ld:AirQualityObserved:Station-7"
+          name: ngsi-ld station 7
+          fields:
+            temperature: {property: temperature, unit: CEL}
+
+  - key: v_ngsi_ld_discovered
+    type: ngsi_ld
+    tags: [heavy]
+    options:
+      url: "http://orion-ld:1026"
+      temporal_url: "http://mintaka:8080"
+      entity_type: AirQualityObserved
+      fields:
+        temperature: {property: temperature, unit: CEL}
+
+  - key: v_ngsi_v2_quantumleap
+    type: ngsi_v2
+    tags: [heavy]
+    options:
+      url: "http://orion-v2:1026"
+      history: quantumleap
+      history_url: "http://quantumleap:8668"
+      service: verify
+      service_path: /buildings
+      devices:
+        - id: "Sensor:001"
+          name: quantumleap sensor 001
+          entity_type: AirQualityObserved
+          fields:
+            temperature: {property: temperature, unit: CEL}

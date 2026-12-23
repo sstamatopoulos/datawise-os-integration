@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Export xmlns="urn:vendor:meter-export:2" generated="2026-01-11T06:00:00">
+  <MeterReading meterId="J0025571"><ReadingTime>2026-01-10T00:00:00</ReadingTime><Value kWh="5120.5"/></MeterReading>
+  <MeterReading meterId="J0025571"><ReadingTime>2026-01-10T12:00:00</ReadingTime><Value kWh="5131.25"/></MeterReading>
+  <MeterReading meterId="J0099999"><ReadingTime>2026-01-10T00:00:00</ReadingTime><Value kWh="1"/></MeterReading>
+</Export>
