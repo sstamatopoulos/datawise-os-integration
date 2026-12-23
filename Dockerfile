@@ -8,7 +8,7 @@
 # 3.3.2, changed this line and left a hard-coded 3.0.6 constraints URL behind;
 # and the 3.3 images default to Python 3.13 while that URL said 3.12. The
 # python suffix is explicit for the same reason.
-FROM apache/airflow:3.3.2-python3.12
+FROM apache/airflow:3.4.1-python3.12
 
 # Override only to test against an unreleased or patched constraint set.
 ARG CONSTRAINTS_URL=""
